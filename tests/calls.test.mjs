@@ -58,3 +58,16 @@ test("a call that connects during a phone call starts on hold", async () => {
   await phoneCallChanged(false); assert.equal(a.held(), false);
   clear();
 });
+
+test("a second phone call while resuming does not strand the other held call", async () => {
+  const a = fake("a"), b = fake("b", false);
+  addCall(a); addCall(b); await phoneCallChanged(true);
+  b.connected = true; callConnected(); await settle();
+  const hold = a.hold;
+  a.hold = async (on) => { await settle(); await hold(on); };
+  const resuming = phoneCallChanged(false); await phoneCallChanged(true); await resuming; await settle();
+  assert.deepEqual([a.held(), b.held()], [true, true]);
+  await phoneCallChanged(false); assert.deepEqual([a.held(), b.held()], [false, true]);
+  removeCall(a); await settle(); assert.equal(b.held(), false);
+  clear();
+});

@@ -116,8 +116,8 @@ async function resumeAfterPhone(): Promise<void> {
   for (const call of paused) pausedByPhone.delete(call);
   if (!paused[0]) return;
   await setHold(paused[0], false).catch(() => {});
-  // Another phone call may have started meanwhile.
-  if (phoneBusy) { await pauseForPhone(); return; }
   // Only one call can be live; another resumes when that one ends.
   for (const call of paused.slice(1)) if (call.held()) pausedForCall.add(call);
+  // Another phone call may have started meanwhile.
+  if (phoneBusy) await pauseForPhone();
 }

@@ -260,8 +260,11 @@ const server = createServer(async (request, response) => {
       activeRings.set(roomId, { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "" });
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item));
       const results = await Promise.allSettled(targets.map(async (item) => {
+        const key = `${item.owner} ${roomId}`;
+        const before = quietUntil.get(key);
         await send(item, "call", roomId, video === true, caller);
-        quietUntil.set(`${item.owner} ${roomId}`, now + ringMs + 10000);
+        // The call may have ended while this was being sent.
+        if (quietUntil.get(key) === before) quietUntil.set(key, now + ringMs + 10000);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) console.warn("Call alerts not accepted by the push provider:", failed);

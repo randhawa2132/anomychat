@@ -2701,7 +2701,7 @@ function lastMessage(room: Room): { text: string; at: number } | null {
     const event = events[index];
     if (event.getType() !== "m.room.message" || !readable(event)) continue;
     const relation = event.getRelation();
-    if (relation?.rel_type === "m.replace" && relation.event_id) { if (!edited.has(relation.event_id)) edited.set(relation.event_id, event); continue; }
+    if (relation?.rel_type === "m.replace" && relation.event_id) { if (event.status !== EventStatus.NOT_SENT && !edited.has(relation.event_id)) edited.set(relation.event_id, event); continue; }
     if (!isChatMessage(room, event)) continue;
     const edit = edited.get(event.getId() || "");
     const original = event.getOriginalContent();
@@ -3739,7 +3739,7 @@ function renderApp(): void {
         }
         const relation = item.getRelation();
         if (!relation?.event_id) continue;
-        if (item.getType() === "m.room.message" && relation.rel_type === "m.replace") {
+        if (item.getType() === "m.room.message" && relation.rel_type === "m.replace" && item.status !== EventStatus.NOT_SENT) {
           // Only the original sender can edit.
           if (byId.get(relation.event_id)?.getSender() !== item.getSender()) continue;
           const latest = edits.get(relation.event_id);
@@ -3924,7 +3924,7 @@ function renderApp(): void {
         }
         const sent = eventId?.startsWith("$") && !event.isDecryptionFailure();
         const viewOnce = flag(message, "view_once") === true;
-        const reply = sent && room.maySendMessage() ? () => { editingByRoom.delete(room.roomId); replyToByRoom.set(room.roomId, eventId!); renderApp(); focusComposer(); } : undefined;
+        const reply = sent && room.maySendMessage() ? () => { const wasEditing = editingByRoom.delete(room.roomId); if (wasEditing) draftTextByRoom.delete(room.roomId); replyToByRoom.set(room.roomId, eventId!); renderApp(); focusComposer(wasEditing ? "" : undefined); } : undefined;
         const openMenu = () => {
           const items: MenuItem[] = [];
           if (reply) items.push({ icon: "arrow-bend-up-left", label: "Reply", run: reply });
@@ -3933,6 +3933,7 @@ function renderApp(): void {
           if (reply && own && message.msgtype === "m.text" && !viewOnce) items.push({ icon: "pencil-simple", label: "Edit", run: () => {
             replyToByRoom.delete(room.roomId);
             editingByRoom.set(room.roomId, eventId!);
+            draftTextByRoom.set(room.roomId, String(message.body ?? ""));
             renderApp();
             focusComposer(String(message.body ?? ""));
           } });
@@ -4143,7 +4144,10 @@ function renderApp(): void {
           renderApp();
         } catch (error) {
           // Give the text back unless something new was typed, or it is shown in the chat with Retry.
-          const shown = room.getLiveTimeline().getEvents().some((event) => event.status === EventStatus.NOT_SENT && event.getOriginalContent().body === (editId ? `* ${body}` : body));
+          const failed = room.getLiveTimeline().getEvents().find((event) => event.status === EventStatus.NOT_SENT && event.getOriginalContent().body === (editId ? `* ${body}` : body));
+          // A failed edit has no bubble of its own, so it only goes back to the message box.
+          if (failed && editId) client?.cancelPendingEvent(failed);
+          const shown = failed && !editId;
           if (!draftTextByRoom.get(room.roomId) && !editingByRoom.has(room.roomId) && !replyToByRoom.has(room.roomId) && !shown) {
             input.value = body;
             draftTextByRoom.set(room.roomId, body);

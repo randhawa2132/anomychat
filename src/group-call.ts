@@ -124,7 +124,9 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     if (!on && call.localCallFeed?.stream.getTracks().some((track) => track.readyState === "ended")) await client.getMediaHandler().updateLocalUsermediaStreams();
     if (before.mic && !await call.setMicrophoneMuted(on)) throw new Error("the microphone did not respond");
     if (before.camera && !await call.setLocalVideoMuted(on)) {
-      if (before.mic) await call.setMicrophoneMuted(!on);
+      // A failed hold keeps the microphone off: a phone call may be going on.
+      if (before.mic && !on) await call.setMicrophoneMuted(true);
+      render();
       throw new Error("the camera did not respond");
     }
     held = on;
