@@ -179,3 +179,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .message-action:disabled{opacity:.5}
 @media(pointer:coarse){.message-action,.text-button,.icon-button,.media-action,.room-actions button{min-height:40px;min-width:40px}.composer input{font-size:16px}}
 @media(max-width:700px){.sidebar{padding-top:env(safe-area-inset-top)}.app-shell.has-room .conversation-header{padding-top:max(8px,env(safe-area-inset-top))}}
+.message-link{color:inherit;text-decoration:underline;overflow-wrap:anywhere}
+.reply-quote{display:grid;gap:2px;width:100%;margin:6px 0 2px;padding:6px 9px;border:0;border-left:3px solid var(--accent-strong,#2356d8);border-radius:6px;background:#0000000d;color:inherit;text-align:left;font-size:12px}.reply-quote span{opacity:.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reaction-row,.reaction-picker{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.reaction-chip,.reaction-option{border:1px solid var(--border,#d4dbe6);border-radius:14px;background:var(--surface,#fff);color:inherit;padding:2px 8px;font-size:13px}.reaction-chip.mine{border-color:var(--accent-strong,#2356d8);background:#2356d81a}.reaction-option{font-size:18px;padding:4px 8px}
+.edited-mark{font-size:11px;opacity:.65}.message.flash{outline:2px solid var(--accent-strong,#2356d8);outline-offset:2px}
+.typing-line{min-height:18px;padding:0 24px;font-size:12px;color:var(--muted,#65748d)}
+.compose-context{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 24px;background:var(--surface-soft,#eef3fc);font-size:12px}.compose-context span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-search{padding:8px 24px;background:var(--surface,#fff);border-bottom:1px solid var(--border,#e4e9f1)}.chat-search input{width:100%;border:1px solid var(--border,#cbd5e1);border-radius:10px;padding:9px 12px}
+@media(max-width:700px){.typing-line,.compose-context,.chat-search{padding-left:12px;padding-right:12px}}
+.group-call-grid{flex:1;min-height:0;display:grid;gap:6px;padding:6px;background:#090909;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));align-content:center}
+.group-call-tile{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#1c1a1b}.group-call-tile.no-video{background:#2a2628}
+.live-call{background:#2c8a5b;color:#fff}

@@ -56,7 +56,6 @@ export async function enableWebPush(client: MatrixClient, userId: string, appNam
   if (!webPushAvailable()) throw new Error("Background push needs a secure browser and service workers.");
   const accessToken = client.getAccessToken();
   if (!accessToken) throw new Error("Sign in before enabling push alerts.");
-  // A silent refresh must never prompt: it only runs when permission was already granted.
   const permission = silent ? Notification.permission : await Notification.requestPermission();
   if (permission !== "granted") throw new Error("Allow notifications in the browser to enable background alerts.");
   const keyResponse = await fetch("/_push/v1/public-key", { cache: "no-store" });
@@ -65,7 +64,7 @@ export async function enableWebPush(client: MatrixClient, userId: string, appNam
   const registration = await navigator.serviceWorker.ready;
   const serverKey = applicationServerKey(publicKey);
   let subscription = await registration.pushManager.getSubscription();
-  // A subscription made for an older gateway key can never be delivered to: replace it.
+  // Replace a subscription made for an old gateway key.
   if (subscription && !sameKey(subscription.options.applicationServerKey, serverKey)) {
     await subscription.unsubscribe().catch(() => false);
     subscription = null;
@@ -85,17 +84,14 @@ export async function enableWebPush(client: MatrixClient, userId: string, appNam
   }
   const previous = localStorage.getItem(keyName(userId));
   localStorage.setItem(keyName(userId), pushKey);
-  // The browser rotated its subscription: drop the pusher that pointed at the old one.
+  // Drop the pusher for a rotated-away subscription.
   if (previous && previous !== pushKey) {
     await client.removePusher(previous, appId).catch(() => {});
     await fetch(`/_push/v1/subscriptions/${encodeURIComponent(previous)}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
   }
 }
 
-/**
- * Re-registers this browser on every start. Browsers rotate push subscriptions
- * (and the gateway key can change); without this, alerts silently stopped.
- */
+/** Re-registers on start: browsers rotate subscriptions and the gateway key can change. */
 export async function refreshWebPush(client: MatrixClient, userId: string, appName: string): Promise<void> {
   if (!webPushEnabled(userId) || !webPushAvailable() || Notification.permission !== "granted") return;
   await enableWebPush(client, userId, appName, true);

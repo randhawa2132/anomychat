@@ -30,7 +30,7 @@ export function fcmPayload(registrationToken, test = false, roomId) {
   return {
     token: registrationToken,
     notification: { title: test ? "Test alert" : "New activity", body: test ? "Background alerts are ready on this device." : "Open the app to view your encrypted messages." },
-    // One notification per room (a newer one replaces it) instead of one per message.
+    // One notification per room.
     android: { priority: "high", ...(roomId ? { notification: { tag: roomId } } : {}) },
     ...(roomId ? { data: { roomId } } : {}),
   };
