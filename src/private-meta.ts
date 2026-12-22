@@ -163,31 +163,37 @@ export function skipMetaMigration(userId: string): void {
   localStorage.setItem(migratedKey(userId), "1");
 }
 
+async function migrateRoom(client: MatrixClient, room: Room, ownId: string): Promise<void> {
+  for (const [field, stateType] of [["name", "m.room.name"], ["topic", "m.room.topic"]] as const) {
+    const plain = text(room.currentState.getStateEvents(stateType, "")?.getContent()?.[field], 300);
+    if (!plain || !room.currentState.maySendStateEvent(stateType, ownId)) continue;
+    // An encrypted name always wins over the readable one.
+    if (!cache.rooms[room.roomId]?.[field]) {
+      await sendRoomMeta(client, room, { [field]: plain });
+      cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], [field]: { value: plain, ts: Date.now() } };
+      save();
+    }
+    await client.sendStateEvent(room.roomId, stateType as never, { [field]: "" } as never, "");
+  }
+}
+
 /** One-time move of readable room names, topics and own display name to encrypted ones. */
 export async function migratePlaintextMeta(client: MatrixClient): Promise<void> {
   const ownId = client.getUserId();
   if (!ownId || localStorage.getItem(migratedKey(ownId))) return;
   try {
+    let failed = false;
     for (const room of client.getRooms()) {
       if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) continue;
-      for (const [field, stateType] of [["name", "m.room.name"], ["topic", "m.room.topic"]] as const) {
-        const plain = text(room.currentState.getStateEvents(stateType, "")?.getContent()?.[field], 300);
-        if (!plain || !room.currentState.maySendStateEvent(stateType, ownId)) continue;
-        // An encrypted name always wins over the readable one.
-        if (!cache.rooms[room.roomId]?.[field]) {
-          await sendRoomMeta(client, room, { [field]: plain });
-          cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], [field]: { value: plain, ts: Date.now() } };
-          save();
-        }
-        await client.sendStateEvent(room.roomId, stateType as never, { [field]: "" } as never, "");
-      }
+      // One blocked room must not hold up the others.
+      try { await migrateRoom(client, room, ownId); } catch { failed = true; }
     }
     const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
     if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
       if (!privatePersonName(ownId)) await sendOwnName(client, plainOwn);
       await client.setDisplayName("");
     }
-    skipMetaMigration(ownId);
+    if (!failed) skipMetaMigration(ownId);
   } catch { /* Tried again on the next start. */ }
 }
 

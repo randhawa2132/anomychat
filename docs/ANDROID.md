@@ -27,7 +27,19 @@ An incoming call rings with the phone's ringtone until it is answered, declined 
 
 Declining while the app is fully closed silences your phone, but the caller keeps hearing it ring until they hang up.
 
-If the website is also signed in on the same phone, both will alert you. Sign the browser out in **Settings → View registered devices**.
+If the website is also signed in on an Android phone, only the app alerts you, as long as it was opened in the last 7 days. The server cannot tell two phones apart: with the app on one phone and only the browser on another, the second one stays quiet too.
+
+**During a call:** a normal phone call puts the AnomyChat call on hold and resumes it afterwards. Calls in other apps, such as WhatsApp, are not detected, so tap **Hold** yourself. In a group call, hold turns off your microphone and camera, and the others see you as muted.
+
+## Offer updates inside the app
+
+The app is not in the Play Store, so it asks your own server for new versions when it is opened. To offer one, run this on the server with the APK's version name and version code:
+
+```sh
+bash infra/server/publish-app.sh AnomyChat.apk 0.1.10 11
+```
+
+People then see **Update available**, download it in the app, and confirm in Android's own installer. The first time, Android asks them to allow installs from AnomyChat. The app only opens a newer build of itself signed with the same key, and deletes anything else. **Settings → Check for app updates** checks at once.
 
 ## Enable Android background alerts
 

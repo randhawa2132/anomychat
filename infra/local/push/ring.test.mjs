@@ -4,6 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { ringableInvites } from "./subscriptions.mjs";
 
 // Stand-in for Synapse: tokens are user names; only alice and bob are in the room.
 const synapse = createServer((request, response) => {
@@ -44,4 +45,11 @@ test("the mobile app may call the gateway, other websites may not", async () => 
   const preflight = (origin) => fetch("http://127.0.0.1:39417/_push/v1/native-subscriptions", { method: "OPTIONS", headers: { Origin: origin } });
   assert.equal((await preflight("https://localhost")).headers.get("access-control-allow-origin"), "https://localhost");
   assert.equal((await preflight("https://evil.example")).headers.get("access-control-allow-origin"), null);
+});
+
+test("an invited person rings only for an inviter from the same small room", () => {
+  const invites = [{ sender: "@a:x", state_key: "@b:x" }, { sender: "@a:x", state_key: "@stranger:x" }, { sender: "@c:x", state_key: "@d:x" }];
+  assert.deepEqual(ringableInvites(invites, "@a:x", [["@a:x", "@b:x", "@d:x"]], 6), ["@b:x"]);
+  assert.deepEqual(ringableInvites(invites, "@a:x", [["@a:x", "@b:x", "3", "4", "5", "6", "7"], null], 6), []);
+  assert.deepEqual(ringableInvites(invites, "@a:x", [["@b:x", "@d:x"]], 6), []);
 });

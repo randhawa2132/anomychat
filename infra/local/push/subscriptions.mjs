@@ -39,3 +39,9 @@ export function createLimiter(limit, windowMs, maxKeys = 10000) {
     return true;
   };
 }
+
+/** Invited people ring only for the person who invited them, and only when both are in the same small room. Otherwise anyone sharing a large room could ring them. */
+export function ringableInvites(invites, caller, rooms, maxMembers) {
+  const known = new Set(rooms.filter((members) => members?.includes(caller) && members.length <= maxMembers).flat());
+  return invites.filter((event) => event?.sender === caller && known.has(event.state_key)).map((event) => event.state_key);
+}

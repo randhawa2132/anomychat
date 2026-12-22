@@ -11,6 +11,7 @@ test("call alerts expire with the call", () => {
   const message = fcmPayload("device-token", "call", "alias", true);
   assert.deepEqual(message.data, { kind: "call", room: "alias", video: "1" });
   assert.equal(message.android.ttl, "45s");
+  assert.equal(fcmPayload("device-token", "call", "alias", true, "caller-code").data.caller, "caller-code");
   assert.equal(fcmPayload("device-token", "missed", "alias").android.ttl, undefined);
 });
 

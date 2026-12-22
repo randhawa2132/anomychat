@@ -4,11 +4,23 @@ A private messenger that a family, team or community runs on its own computer. C
 
 **Status:** suitable for testing and small groups. It has not been independently audited, so do not rely on it where lives or legal safety are at stake. No software can be guaranteed free of vulnerabilities.
 
+**Made by Sukh Randhawa** · [techydezires.com](https://techydezires.com)
+
+## Quick install
+
+On a computer or VPS with **Ubuntu 24.04**, once your web address points to it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/randhawa2132/anomychat/main/install.sh -o install.sh && bash install.sh
+```
+
+It asks for your web address, whether to set up calls, and an administrator name, then installs everything. Run it again later to update. New to servers? The [setup guide](docs/GETTING_STARTED.md) explains each step in plain words.
+
 ## Documentation
 
 | I want to… | Read |
 | --- | --- |
-| Set up a server, starting from nothing | **[Zero to working server](docs/GETTING_STARTED.md)** |
+| Set up my own server, with no technical knowledge | **[Setup guide](docs/GETTING_STARTED.md)** |
 | Decide whether self-hosting suits my group, and compare it with Signal, WhatsApp, Telegram and Slack | [Why run your own messenger?](docs/WHY_SELF_HOST.md) |
 | Know what is protected and what is not | [Security and privacy](docs/SECURITY.md) |
 | Check hardware and software needs | [Requirements](docs/REQUIREMENTS.md) |
@@ -19,8 +31,9 @@ A private messenger that a family, team or community runs on its own computer. C
 ## Features
 
 - **Chat:** direct and group rooms, replies, reactions, editing, typing indicators, search, disappearing messages, voice notes, view-once media, and files up to 100 MB.
-- **Calls:** one-to-one voice, video and screen sharing, and group calls for up to 6 people.
+- **Calls:** one-to-one voice, video and screen sharing, and group calls for up to 6 people, also picked from different rooms. Hold and resume, a second call while in a call, call back from the chat, and who is in a group call before you join.
 - **Alerts:** message, incoming call and missed call alerts that never contain message text. Android rings full-screen with Answer and Decline.
+- **App updates:** the Android app can tell you about a new version and download it from your own server.
 - **Your devices:** see every signed-in device and sign any of them out from another one.
 - **Privacy:** encrypted messages, files, room names and display names; recovery keys; emoji device verification; screenshots blocked in the Android app.
 - **Administration:** a web panel for accounts, rooms, password help, branding and server health.

@@ -68,6 +68,29 @@ public class AlertsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setCall(PluginCall call) {
+        Intent service = new Intent(getContext(), CallService.class);
+        try {
+            if (!call.getBoolean("active", false)) getContext().stopService(service);
+            else getContext().startService(service
+                .putExtra("name", call.getString("name", "")).putExtra("video", call.getBoolean("video", false))
+                .putExtra("held", call.getBoolean("held", false)).putExtra("since", call.getLong("since", 0L)));
+        } catch (IllegalStateException error) { /* The app is in the background; the call goes on without it. */ }
+        call.resolve();
+    }
+
+    /** Tells the web app about the phone's own calls, or that "End" was tapped. */
+    static void callEvent(String name, String data) {
+        AlertsPlugin plugin = current.get();
+        if (plugin != null) plugin.getBridge().triggerWindowJSEvent(name, data);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        getContext().stopService(new Intent(getContext(), CallService.class));
+    }
+
+    @PluginMethod
     public void fullScreenAllowed(PluginCall call) {
         call.resolve(new JSObject().put("allowed", Build.VERSION.SDK_INT < 34 || Alerts.manager(getContext()).canUseFullScreenIntent()));
     }

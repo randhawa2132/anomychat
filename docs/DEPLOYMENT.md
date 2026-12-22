@@ -1,6 +1,6 @@
 # Deployment reference
 
-New to this? Follow [Zero to working server](GETTING_STARTED.md) instead. This page holds the details for people already comfortable with Linux.
+New to this? Follow the [setup guide](GETTING_STARTED.md) instead: one command installs everything. This page holds the details for people already comfortable with Linux.
 
 These steps create a **new** Matrix server. Pick the public domain first: it becomes part of every user ID (`@name:chat.example.com`) and cannot be changed in place later. Never copy another installation's database, signing key, `.env`, or `data/` into a new deployment.
 
@@ -68,6 +68,26 @@ Before real use, choose off-device encrypted backup storage and complete a resto
 
 ## Update code without overwriting branding or data
 
+**First, only if `infra/server/.env` has no `EDGE_SUBNET` line** (installed before it existed): find the address range your network already uses.
+
+```sh
+docker network inspect sales-messenger-server_edge --format '{{(index .IPAM.Config 0).Subnet}}'
+```
+
+Put that range in both places before you update:
+
+- `infra/server/.env`: `EDGE_SUBNET=172.18.0.0/16`
+- `infra/server/data/synapse/homeserver.yaml`:
+
+  ```yaml
+  ip_range_whitelist:
+    - "172.18.0.0/16"
+  ```
+
+Without the first, Docker may refuse to start because two networks overlap. Without the second, Synapse cannot reach the alert service, so alerts stop.
+
+Then update:
+
 ```sh
 cd anomychat
 git pull --ff-only
@@ -79,14 +99,11 @@ docker compose up -d --build
 docker compose ps
 ```
 
-No Node.js on the server? Replace the two `npm` lines with the Docker command from [step 6 of the setup guide](GETTING_STARTED.md#6-install-anomychat).
-
-**Installed before `EDGE_SUBNET` existed?** If `infra/server/.env` has no `EDGE_SUBNET` line, add one before updating, using the address range your network already has:
+No Node.js on the server? Replace the two `npm` lines with this, run from the `anomychat` folder:
 
 ```sh
-docker network inspect sales-messenger-server_edge --format '{{(index .IPAM.Config 0).Subnet}}'
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/app -w /app node:22 \
+  sh -c "npm ci && npm run build"
 ```
-
-Without it, Docker may refuse to start because two networks overlap, or alerts may stop.
 
 `deploy-web.sh` preserves the server's saved branding files. `setup.sh` is **not** run again. Verify the web app, admin portal, messages, and calls after each update. Keep a matching backup before schema or major dependency upgrades.

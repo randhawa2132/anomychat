@@ -2,9 +2,11 @@
 // Media is WebRTC (DTLS-SRTP, end to end between devices); call setup goes over encrypted to-device messages.
 import type { MatrixClient, Room } from "matrix-js-sdk";
 import "./call-crypto";
+import { addCall, callConnected, callTime, openCalls, otherCall, removeCall, setHold, swapCalls, type LiveCall } from "./calls.ts";
 import { GroupCallIntent, GroupCallType, GroupCallEvent, GroupCallState, type GroupCall } from "matrix-js-sdk/lib/webrtc/groupCall";
 import type { CallFeed } from "matrix-js-sdk/lib/webrtc/callFeed";
 
+export { GroupCallEvent };
 export const maxGroupCallSize = 6;
 const callType = "org.matrix.msc3401.call";
 const memberType = "org.matrix.msc3401.call.member";
@@ -29,10 +31,18 @@ export function inGroupCall(): boolean {
   return current !== null;
 }
 
-/** True when this room has a call someone can join. */
-export function groupCallLive(client: MatrixClient, roomId: string): boolean {
-  const call = client.getGroupCallForRoom(roomId);
-  return Boolean(call && call.participants.size > 0);
+/** Who is in this room's call now. */
+export function groupCallPeople(client: MatrixClient, roomId: string): string[] {
+  return [...client.getGroupCallForRoom(roomId)?.participants.keys() ?? []].map((member) => member.userId);
+}
+
+/** Whoever joined the room's call first, if that was within the last moments. */
+export function groupCallStartedBy(client: MatrixClient, room: Room, withinMs: number): string | null {
+  for (const userId of groupCallPeople(client, room.roomId)) {
+    const joined = room.currentState.getStateEvents(memberType, userId);
+    if (joined && Date.now() - joined.localTimestamp < withinMs) return userId;
+  }
+  return null;
 }
 
 export function roomAllowsCalls(client: MatrixClient, room: Room, userId: string): boolean {
@@ -68,8 +78,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
   return node;
 }
 
-export async function joinGroupCall(client: MatrixClient, room: Room, video: boolean, title: string, nameOf: (userId: string) => string, status: (text: string) => void): Promise<boolean> {
-  if (current || joining) { status("Finish the current call first."); return false; }
+export async function joinGroupCall(client: MatrixClient, room: Room, video: boolean, title: string, nameOf: (userId: string) => string, status: (text: string) => void, onLeftAlone: () => void): Promise<boolean> {
+  if (current || joining || openCalls().length) { status("Finish the current call first."); return false; }
   if (room.getJoinedMemberCount() > maxGroupCallSize) { status(`Group calls support up to ${maxGroupCallSize} people.`); return false; }
   joining = true;
   let call: GroupCall;
@@ -88,14 +98,42 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   const mic = el("button", "call-control", "Mute");
   const camera = el("button", "call-control", "Camera off");
   const leave = el("button", "hangup-button", "Leave");
-  for (const button of [mic, camera, leave]) button.type = "button";
-  controls.append(mic, ...(video ? [camera] : []), leave);
-  dialog.append(el("h2", "", title), feedback, grid, controls);
+  const hold = el("button", "call-control", "Hold");
+  const swap = el("button", "call-control", "Swap");
+  for (const button of [mic, camera, hold, swap, leave]) button.type = "button";
+  controls.append(mic, ...(video ? [camera] : []), hold, swap, leave);
+  const timer = el("p", "call-timer");
+  dialog.append(el("h2", "", title), feedback, timer, grid, controls);
   document.body.append(dialog);
   dialog.showModal();
 
   const tiles = new Map<string, HTMLVideoElement>();
   let closed = false;
+  let joinedAt: number | null = null;
+  let metAnyone = false;
+  let held = false;
+  let before = { mic: false, camera: false };
+  // Group calls have no hold signal, so holding turns everything off here and the others see you muted.
+  const setHeld = async (on: boolean): Promise<void> => {
+    if (held === on || closed || joinedAt === null) return;
+    if (on) before = { mic: !call.isMicrophoneMuted(), camera: !call.isLocalVideoMuted() };
+    // A phone call can take the microphone or camera away for good.
+    if (!on && call.localCallFeed?.stream.getTracks().some((track) => track.readyState === "ended")) await client.getMediaHandler().updateLocalUsermediaStreams();
+    if (before.mic && !await call.setMicrophoneMuted(on)) throw new Error("the microphone did not respond");
+    if (before.camera) await call.setLocalVideoMuted(on);
+    held = on;
+    render();
+  };
+  const view: LiveCall = {
+    name: title, roomId: room.roomId, video,
+    since: () => joinedAt,
+    live: () => joinedAt !== null,
+    held: () => held,
+    hold: setHeld,
+    raise: () => { if (!dialog.isConnected || !otherCall(view)) return; dialog.close(); dialog.showModal(); },
+    end: () => end(),
+    refresh: () => render(),
+  };
   const render = (): void => {
     const feeds: CallFeed[] = call.userMediaFeeds;
     const keep = new Set<string>();
@@ -112,7 +150,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
         tile.append(video, el("figcaption", "", feed.isLocal() ? "You" : nameOf(feed.userId)));
         grid.append(tile);
       }
-      video.muted = feed.isLocal();
+      video.muted = held || feed.isLocal();
       if (video.srcObject !== feed.stream) video.srcObject = feed.stream;
       video.classList.toggle("no-video", feed.isVideoMuted());
       void video.play().catch(() => {});
@@ -120,7 +158,16 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     for (const [id, video] of tiles) if (!keep.has(id)) { video.srcObject = null; video.parentElement?.remove(); tiles.delete(id); }
     grid.dataset.count = String(tiles.size);
     const others = call.participants.size - 1;
-    if (call.state === GroupCallState.Entered) feedback.textContent = others > 0 ? `${others + 1} in call` : "Waiting for others to join…";
+    if (others > 0) metAnyone = true;
+    const other = otherCall(view);
+    hold.hidden = joinedAt === null;
+    swap.hidden = other?.since() == null;
+    hold.textContent = held ? "Resume" : "Hold";
+    mic.disabled = camera.disabled = held;
+    dialog.classList.toggle("on-hold", held);
+    timer.textContent = joinedAt === null ? "" : callTime(Date.now() - joinedAt);
+    if (held) feedback.textContent = "On hold";
+    else if (call.state === GroupCallState.Entered) feedback.textContent = others > 0 ? `${others + 1} in call` : "Waiting for others to join…";
     mic.textContent = call.isMicrophoneMuted() ? "Unmute" : "Mute";
     camera.textContent = call.isLocalVideoMuted() ? "Camera on" : "Camera off";
   };
@@ -135,10 +182,19 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     call.off(GroupCallEvent.GroupCallStateChanged, render);
     if (call.state === GroupCallState.Entered) call.leave();
     for (const video of tiles.values()) video.srcObject = null;
+    clearInterval(tick);
     if (current === call) { current = null; closeCurrent = null; }
+    dialog.close();
     dialog.remove();
+    removeCall(view);
+    if (joinedAt !== null) status(`Call ended · ${callTime(Date.now() - joinedAt)}`);
+    if (joinedAt !== null && !metAnyone) onLeftAlone();
   };
+  const tick = setInterval(() => { if (joinedAt !== null) timer.textContent = callTime(Date.now() - joinedAt); }, 1000);
   closeCurrent = end;
+  addCall(view);
+  hold.addEventListener("click", () => void setHold(view, !held).catch(showError));
+  swap.addEventListener("click", () => void swapCalls(view).catch(showError));
   call.on(GroupCallEvent.UserMediaFeedsChanged, render);
   call.on(GroupCallEvent.ParticipantsChanged, render);
   call.on(GroupCallEvent.LocalMuteStateChanged, render);
@@ -147,16 +203,20 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   mic.addEventListener("click", () => void call.setMicrophoneMuted(!call.isMicrophoneMuted()));
   camera.addEventListener("click", () => void call.setLocalVideoMuted(!call.isLocalVideoMuted()));
   leave.addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", end, { once: true });
+  dialog.addEventListener("cancel", (event) => event.preventDefault());
+  dialog.addEventListener("close", () => { if (!dialog.open) end(); });
   try {
     await call.enter();
     // Closed while joining: leave, or the microphone stays live with no window.
     if (closed) { call.leave(); return false; }
+    joinedAt = Date.now();
     render();
+    callConnected();
     return true;
   } catch (error) {
     feedback.textContent = `Could not join: ${error instanceof Error ? error.message : String(error)}`;
     if (current === call) current = null;
+    removeCall(view);
     return false;
   }
 }

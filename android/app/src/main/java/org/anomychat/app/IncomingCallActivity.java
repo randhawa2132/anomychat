@@ -2,6 +2,7 @@ package org.anomychat.app;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -38,16 +39,29 @@ public class IncomingCallActivity extends Activity {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_SECURE);
+        showCall();
+    }
+
+    /** Another call can arrive while this screen is open. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        showCall();
+    }
+
+    private void showCall() {
+        handler.removeCallbacksAndMessages(null);
         room = getIntent().getStringExtra("room");
         long left = getIntent().getLongExtra("until", 0) - System.currentTimeMillis();
         if (room == null || left <= 0) { finish(); return; }
         current = new WeakReference<>(this);
         handler.postDelayed(this::finish, left);
-        setContentView(layout(Alerts.name(this, room), getIntent().getBooleanExtra("video", false)));
+        setContentView(layout(Alerts.callNames(this, room, getIntent().getStringExtra("caller")), getIntent().getBooleanExtra("video", false)));
     }
 
-    private View layout(String name, boolean video) {
-        String title = name.isEmpty() ? getString(R.string.app_name) : name;
+    private View layout(String[] names, boolean video) {
+        String title = names[0].isEmpty() ? getString(R.string.app_name) : names[0];
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -60,6 +74,7 @@ public class IncomingCallActivity extends Activity {
         heading.setPadding(0, dp(28), 0, dp(8));
         page.addView(heading);
         page.addView(text(video ? "Incoming video call" : "Incoming voice call", 17));
+        if (!names[1].isEmpty()) page.addView(text(names[1], 15));
         page.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
         LinearLayout buttons = new LinearLayout(this);
         buttons.addView(button("Decline", Color.rgb(213, 66, 80), this::decline), new LinearLayout.LayoutParams(0, dp(64), 1));
@@ -80,7 +95,7 @@ public class IncomingCallActivity extends Activity {
         Alerts.manager(this).cancel("call:" + room, 1);
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !keyguard.isKeyguardLocked()) { openApp(); return; }
-        handler.removeCallbacksAndMessages(null);
+        // The deadline keeps running, so cancelling the unlock cannot leave this screen open.
         keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
             @Override public void onDismissSucceeded() { openApp(); }
             @Override public void onDismissError() { openApp(); }

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import webpush from "web-push";
-import { cleanSubscription, createLimiter, trimSubscriptions, validEventId } from "./subscriptions.mjs";
+import { cleanSubscription, createLimiter, trimSubscriptions, validEventId, ringableInvites } from "./subscriptions.mjs";
 import { createFcm } from "./fcm.mjs";
 
 const dataDir = process.env.PUSH_DATA_DIR || "/data";
@@ -98,9 +98,11 @@ const recentEvents = new Map();
 const maxRecentEvents = 20000;
 const registrations = createLimiter(30, 10 * 60 * 1000);
 const alerts = createLimiter(60, 60 * 1000);
-/** Per-device room alias, so Google never sees room IDs or who shares a room. */
-function roomAlias(item, roomId) {
-  return createHmac("sha256", item.token).update(roomId).digest("base64url").slice(0, 22);
+// However many callers there are, one person gets only a few rings from invitations.
+const invitedRings = createLimiter(4, 60 * 1000);
+/** Per-device code for a room or person, so Google never sees who talks to whom. */
+function alias(item, id) {
+  return createHmac("sha256", item.token).update(id).digest("base64url").slice(0, 22);
 }
 function deadDevice(error) {
   return error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered";
@@ -111,9 +113,15 @@ const quietUntil = new Map();
 // Rooms ringing now, so only a real call can be reported missed or answered.
 const activeRings = new Map();
 const ringMs = 60000;
-function send(item, kind, roomId, video) {
-  if (item.kind === "fcm") return sendFcm(item.registrationToken, kind, roomAlias(item, roomId), video);
-  return webpush.sendNotification(item.subscription, JSON.stringify({ kind, video, roomId }), { TTL: kind === "missed" ? 3600 : 45, urgency: "high", timeout: 10000 });
+function send(item, kind, roomId, video, caller) {
+  if (item.kind === "fcm") return sendFcm(item.registrationToken, kind, alias(item, roomId), video, caller && alias(item, caller));
+  // Browser alerts are encrypted to the browser, so the push provider cannot read the name.
+  return webpush.sendNotification(item.subscription, JSON.stringify({ kind, video, roomId, from: caller?.slice(1).split(":")[0] }), { TTL: kind === "missed" ? 3600 : 45, urgency: "high", timeout: 10000 });
+}
+const appInUse = 7 * 24 * 60 * 60 * 1000;
+/** A phone's browser stays quiet while its owner uses the Android app, or everything would arrive twice. */
+function covered(item) {
+  return item.phone === true && Object.values(subscriptions).some((other) => other.kind === "fcm" && other.owner === item.owner && other.seen > Date.now() - appInUse);
 }
 const maxRingMembers = 6;
 function validRoomId(value) {
@@ -122,6 +130,18 @@ function validRoomId(value) {
 async function joinedMembers(request, roomId) {
   const result = await fetch(`${synapseUrl}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/joined_members`, { headers: { Authorization: request.headers.authorization }, signal: AbortSignal.timeout(5000) });
   return result.ok ? Object.keys((await result.json()).joined || {}) : null;
+}
+/** People invited to a call who may ring; see ringableInvites. */
+async function invitedAcquaintances(request, caller, roomId, shared) {
+  if (!Array.isArray(shared) || !shared.length || shared.length > maxRingMembers || !shared.every(validRoomId)) return [];
+  const read = async (path) => {
+    const result = await fetch(`${synapseUrl}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/${path}`, { headers: { Authorization: request.headers.authorization }, signal: AbortSignal.timeout(5000) });
+    return result.ok ? result.json() : null;
+  };
+  if ((await read("state/m.room.create/"))?.type !== "org.anomychat.call") return [];
+  const invites = (await read("members?membership=invite"))?.chunk || [];
+  const rooms = await Promise.all(shared.map((id) => joinedMembers(request, id)));
+  return ringableInvites(invites, caller, rooms, maxRingMembers).filter(invitedRings);
 }
 const recentTests = new Map();
 const server = createServer(async (request, response) => {
@@ -136,7 +156,8 @@ const server = createServer(async (request, response) => {
       const owner = await userId(request);
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       const device = decodeURIComponent(path.slice("/_push/v1/devices/".length));
-      for (const [key, item] of Object.entries(subscriptions)) if (item.owner === owner && item.device === device) delete subscriptions[key];
+      // Old records do not say which device they belong to. Remaining devices register again when opened.
+      for (const [key, item] of Object.entries(subscriptions)) if (item.owner === owner && (item.device === device || !item.device)) delete subscriptions[key];
       await save();
       return json(response, 200, { ok: true });
     }
@@ -151,7 +172,7 @@ const server = createServer(async (request, response) => {
       for (const [key, item] of Object.entries(subscriptions)) if (item.kind === "fcm" && item.registrationToken === registrationToken && item.owner !== owner) delete subscriptions[key];
       const pushKey = existing?.[0] || randomBytes(32).toString("base64url");
       const token = existing?.[1].token || randomBytes(32).toString("base64url");
-      subscriptions[pushKey] = { owner, device, token, kind: "fcm", registrationToken };
+      subscriptions[pushKey] = { owner, device, token, kind: "fcm", registrationToken, seen: Date.now() };
       trimSubscriptions(subscriptions, owner);
       await save();
       return json(response, 200, { pushKey, token, gatewayUrl });
@@ -170,7 +191,8 @@ const server = createServer(async (request, response) => {
         const pushKey = existing?.[0] || randomBytes(32).toString("base64url");
         const token = existing?.[1].token || randomBytes(32).toString("base64url");
         if (existing) delete subscriptions[pushKey];
-        subscriptions[pushKey] = { owner, device, token, subscription };
+        const phone = /Android/.test(request.headers["user-agent"] || "");
+        subscriptions[pushKey] = { owner, device, token, subscription, ...(phone ? { phone } : {}) };
         trimSubscriptions(subscriptions, owner);
         await save();
         return json(response, 200, { pushKey, token, gatewayUrl });
@@ -204,11 +226,13 @@ const server = createServer(async (request, response) => {
     if (request.method === "POST" && path === "/_push/v1/ring") {
       const caller = await userId(request);
       if (!caller) return json(response, 401, { error: "Sign in to call" });
-      const { roomId, video, state } = await body(request);
+      const { roomId, video, state, shared, ring: ringId } = await body(request);
       if (!validRoomId(roomId) || ![undefined, "missed", "answered"].includes(state)) return json(response, 400, { error: "Invalid room" });
       // Synapse only lists members to someone who is in the room.
       const members = await joinedMembers(request, roomId);
       if (!members?.includes(caller)) return json(response, 403, { error: "Join the room to call" });
+      const invited = state ? [] : await invitedAcquaintances(request, caller, roomId, shared);
+      members.push(...invited);
       if (members.length > maxRingMembers) return json(response, 400, { error: "This room is too large to call" });
       const now = Date.now();
       for (const [key, until] of quietUntil) if (until < now) quietUntil.delete(key);
@@ -216,20 +240,20 @@ const server = createServer(async (request, response) => {
       if (state) {
         const ring = activeRings.get(roomId);
         // The caller gives up, or someone who was called answers or declines.
-        if (!ring || (state === "missed") !== (ring.caller === caller)) return json(response, 200, { sent: 0 });
-        if (state === "missed") activeRings.delete(roomId);
-        const targets = Object.values(subscriptions).filter((item) => state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller);
+        if (!ring || (state === "missed") !== (ring.caller === caller) || (state === "missed" && ringId && ring.id && ringId !== ring.id)) return json(response, 200, { sent: 0 });
+        if (state === "missed") { members.push(...ring.invited); activeRings.delete(roomId); }
+        const targets = Object.values(subscriptions).filter((item) => !covered(item) && (state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller));
         for (const item of targets) quietUntil.set(`${item.owner} ${roomId}`, now + 8000);
-        const results = await Promise.allSettled(targets.map((item) => send(item, state, roomId)));
+        const results = await Promise.allSettled(targets.map((item) => send(item, state, roomId, false, state === "missed" ? caller : undefined)));
         return json(response, 200, { sent: results.filter((result) => result.status === "fulfilled").length });
       }
       for (const [key, timestamp] of recentRings) if (timestamp < now - 60000) recentRings.delete(key);
       if (recentRings.has(`caller ${caller}`) && now - recentRings.get(`caller ${caller}`) < 5000) return json(response, 429, { error: "Wait a moment before calling again" });
       recentRings.set(`caller ${caller}`, now);
-      activeRings.set(roomId, { caller, at: now });
-      const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner));
+      activeRings.set(roomId, { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "" });
+      const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item));
       const results = await Promise.allSettled(targets.map(async (item) => {
-        await send(item, "call", roomId, video === true);
+        await send(item, "call", roomId, video === true, caller);
         quietUntil.set(`${item.owner} ${roomId}`, now + ringMs);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
@@ -248,7 +272,7 @@ const server = createServer(async (request, response) => {
         seen.add(device.pushkey);
         const item = Object.hasOwn(subscriptions, device.pushkey) ? subscriptions[device.pushkey] : null;
         if (!item || (item.kind === "fcm" ? device.app_id !== "org.anomychat.android" : !appIds.includes(device.app_id)) || !equalSecret(device.data?.gateway_token, item.token)) { rejected.push(device.pushkey); continue; }
-        if (!notification.event_id) continue;
+        if (!notification.event_id || covered(item)) continue;
         // Room IDs are opaque; content never reaches the gateway.
         const roomId = validRoomId(notification.room_id) ? notification.room_id : undefined;
         const duplicateKey = `${device.pushkey}:${notification.event_id}`;
@@ -259,7 +283,7 @@ const server = createServer(async (request, response) => {
         recentEvents.set(duplicateKey, Date.now());
         if (recentEvents.size > maxRecentEvents) recentEvents.delete(recentEvents.keys().next().value);
         try {
-          if (item.kind === "fcm") await sendFcm(item.registrationToken, "message", roomId && roomAlias(item, roomId));
+          if (item.kind === "fcm") await sendFcm(item.registrationToken, "message", roomId && alias(item, roomId));
           // High urgency: delivered at once even in battery saver.
           else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New message", body: "Open the app to read it.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high", timeout: 10000 });
         } catch (error) {

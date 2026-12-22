@@ -49,10 +49,18 @@ final class Alerts {
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build());
+        createCallChannel(context);
         manager(context).createNotificationChannel(messages);
         manager(context).createNotificationChannel(calls);
     }
 
+    /** Silent: it only shows that a call is running. */
+    static void createCallChannel(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        manager(context).createNotificationChannel(new NotificationChannel("ongoing", "Ongoing calls", NotificationManager.IMPORTANCE_LOW));
+    }
+
+    /** The saved name for a room or person code. */
     static String name(Context context, String room) {
         try { return new JSONObject(prefs(context).getString("rooms", "{}")).optString(room, ""); }
         catch (JSONException error) { return ""; }
@@ -110,18 +118,27 @@ final class Alerts {
             .setDefaults(NotificationCompat.DEFAULT_ALL).setContentIntent(open(context, OPEN, "")).build());
     }
 
-    static void showCall(Context context, String room, boolean video) {
-        String name = name(context, room);
+    /** "Dave", and the room as well when it has its own name. */
+    static String[] callNames(Context context, String room, String caller) {
+        String person = caller == null ? "" : name(context, caller);
+        String place = name(context, room);
+        if (person.isEmpty()) return new String[] { place, "" };
+        return new String[] { person, place.equals(person) ? "" : place };
+    }
+
+    static void showCall(Context context, String room, String caller, boolean video) {
+        String[] names = callNames(context, room, caller);
+        String name = names[0];
         String title = video ? "Incoming video call" : "Incoming voice call";
         Intent screen = new Intent(context, IncomingCallActivity.class)
-            .putExtra("room", room).putExtra("video", video).putExtra("until", System.currentTimeMillis() + RING_MS)
+            .putExtra("room", room).putExtra("caller", caller).putExtra("video", video).putExtra("until", System.currentTimeMillis() + RING_MS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent fullScreen = PendingIntent.getActivity(context, ("screen" + room).hashCode(), screen, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent decline = PendingIntent.getBroadcast(context, room.hashCode(), new Intent(context, DeclineReceiver.class).setAction(DECLINE).putExtra("room", room), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Person caller = new Person.Builder().setName(name.isEmpty() ? context.getString(R.string.app_name) : name).setImportant(true).build();
-        Notification call = builder(context, "calls", title, name)
+        Person person = new Person.Builder().setName(name.isEmpty() ? context.getString(R.string.app_name) : name).setImportant(true).build();
+        Notification call = builder(context, "calls", title, names[1].isEmpty() ? title : title + " · " + names[1])
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, open(context, ANSWER, room)).setIsVideo(video))
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, open(context, ANSWER, room)).setIsVideo(video))
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             .setVibrate(new long[] { 0, 800, 400, 800, 400, 800 })
             .setOngoing(true).setAutoCancel(false)
@@ -134,10 +151,11 @@ final class Alerts {
         manager(context).notify("call:" + room, ID, call);
     }
 
-    static void showMissed(Context context, String room) {
+    static void showMissed(Context context, String room, String caller) {
         stopCall(context, room);
-        String name = name(context, room);
-        manager(context).notify("missed:" + room, ID, builder(context, "messages", name.isEmpty() ? "Missed call" : name, name.isEmpty() ? "Tap to open the chat." : "Missed call")
+        String[] names = callNames(context, room, caller);
+        String name = names[0];
+        manager(context).notify("missed:" + room, ID, builder(context, "messages", name.isEmpty() ? "Missed call" : name, name.isEmpty() ? "Tap to open the chat." : names[1].isEmpty() ? "Missed call" : "Missed call · " + names[1])
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
             .setPublicVersion(generic(context, "messages", "Missed call"))
             .setContentIntent(open(context, OPEN, room)).build());

@@ -114,6 +114,7 @@ const Alerts = registerPlugin<{
   setRooms(options: { rooms: Record<string, string> }): Promise<void>;
   clear(): Promise<void>;
   stopRinging(): Promise<void>;
+  setCall(options: { active: boolean; name?: string; video?: boolean; held?: boolean; since?: number }): Promise<void>;
   fullScreenAllowed(): Promise<{ allowed: boolean }>;
   openFullScreenSettings(): Promise<void>;
   addListener(event: "action", listener: (action: AlertAction) => void): Promise<PluginListenerHandle>;
@@ -135,6 +136,7 @@ export async function roomForAlias(userId: string, roomIds: string[], alias: str
 }
 
 let savedRooms = "";
+let namesCleared = 0;
 /** Gives the phone room names to show in alerts. They stay in this app's private storage. */
 export async function saveAlertNames(userId: string, rooms: { id: string; name: string }[]): Promise<void> {
   const token = nativePushAvailable() && localStorage.getItem(aliasKeyName(userId));
@@ -142,7 +144,10 @@ export async function saveAlertNames(userId: string, rooms: { id: string; name: 
   const next = JSON.stringify([token, rooms]);
   if (next === savedRooms) return;
   const names: Record<string, string> = {};
+  const clearedBefore = namesCleared;
   for (const { id, name } of rooms) names[await roomAlias(token, id)] = name;
+  // Signing out meanwhile must not bring the names back.
+  if (clearedBefore !== namesCleared) return;
   await Alerts.setRooms({ rooms: names });
   savedRooms = next;
 }
@@ -151,6 +156,7 @@ export async function saveAlertNames(userId: string, rooms: { id: string; name: 
 export async function clearNativeAlerts(revokedUserId?: string): Promise<void> {
   if (!nativePushAvailable()) return;
   savedRooms = "";
+  namesCleared++;
   await Alerts.clear();
   if (!revokedUserId || !nativePushEnabled(revokedUserId)) return;
   localStorage.removeItem(keyName(revokedUserId));
@@ -160,6 +166,15 @@ export async function clearNativeAlerts(revokedUserId?: string): Promise<void> {
 
 export function stopNativeRinging(): void {
   if (nativePushAvailable()) void Alerts.stopRinging().catch(() => {});
+}
+
+let shownCall = "";
+/** Keeps the microphone working in the background and shows the call in the phone's notifications. */
+export function showNativeCall(call: { name: string; video: boolean; held: boolean; since: number } | null): void {
+  const next = JSON.stringify(call);
+  if (!nativePushAvailable() || next === shownCall) return;
+  shownCall = next;
+  void Alerts.setCall(call ? { active: true, ...call } : { active: false }).catch(() => {});
 }
 
 /** Android 14 and later can withhold the full-screen call display. */

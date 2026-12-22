@@ -7,19 +7,23 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        excludeWebDataFromBackup()
+        AppDelegate.excludeWebDataFromBackup()
         return true
     }
 
     // The sign-in token and message keys must stay on this phone.
-    private func excludeWebDataFromBackup() {
+    static func excludeWebDataFromBackup() {
         guard let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         for name in ["WebKit", "Cookies", "HTTPStorages"] {
             var folder = library.appendingPathComponent(name, isDirectory: true)
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? folder.setResourceValues(values)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try folder.setResourceValues(values)
+            } catch {
+                NSLog("Could not exclude %@ from backup: %@", name, error.localizedDescription)
+            }
         }
     }
 
@@ -29,7 +33,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        excludeWebDataFromBackup()
         // Use this method to release shared resources, save user data, invalidate timers, and store enough application state information to restore your application to its current state in case it is terminated later.
         // If your application supports background execution, this method is called instead of applicationWillTerminate: when the user quits.
     }

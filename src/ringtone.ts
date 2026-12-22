@@ -22,9 +22,9 @@ export function primeRingtone(): void {
   } catch { /* The incoming call will still show its answer controls. */ }
 }
 
-function pulse(at: number): void {
+function pulse(at: number, quiet = false): void {
   if (!audio) return;
-  for (const [frequency, volume] of [[440, 0.065], [660, 0.025]]) {
+  for (const [frequency, volume] of quiet ? [[440, 0.02]] : [[440, 0.065], [660, 0.025]]) {
     const oscillator = audio.createOscillator();
     const gain = audio.createGain();
     oscillator.type = "sine";
@@ -48,7 +48,8 @@ function ring(): void {
   pulse(now + 0.48);
 }
 
-export async function startRingtone(): Promise<boolean> {
+/** Quiet is the soft beep for a second call during a call. */
+export async function startRingtone(quiet = false): Promise<boolean> {
   if (!ringtoneEnabled() || typeof AudioContext === "undefined") return false;
   primeRingtone();
   if (!audio) return false;
@@ -57,8 +58,9 @@ export async function startRingtone(): Promise<boolean> {
   }
   if (audio.state !== "running") return false;
   stopRingtone();
-  ring();
-  timer = window.setInterval(ring, 2400);
+  const play = quiet ? () => { if (audio?.state === "running") pulse(audio.currentTime + 0.01, true); } : ring;
+  play();
+  timer = window.setInterval(play, quiet ? 4000 : 2400);
   return true;
 }
 

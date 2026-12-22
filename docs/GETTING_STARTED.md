@@ -1,203 +1,172 @@
-# From zero to a working server
+# Set up your own private messenger
 
-This guide takes you from an empty computer to a private messenger your group can use. Allow an afternoon. You do not need to be a programmer, but you will copy commands into a terminal.
+This guide is for people who have never run a server. You will copy a few lines, answer three questions, and end up with your own chat app at your own web address. Allow one to two hours, mostly waiting.
 
-**In this guide:** [1. Pick a machine](#1-pick-a-machine) · [2. Install Ubuntu](#2-install-ubuntu) · [3. Connect a domain](#3-connect-a-domain) · [4. Open your router](#4-open-your-router-home-servers-only) · [5. Install Docker](#5-install-docker) · [6. Install AnomyChat](#6-install-anomychat) · [7. Create accounts](#7-create-accounts) · [8. Calls](#8-make-calls-reliable) · [9. Notifications](#9-notifications) · [10. Lock it down](#10-lock-down-the-machine) · [11. Back up](#11-back-up) · [Problems](#when-something-does-not-work)
+**The steps:** [1. Get three things](#1-get-three-things) · [2. Point your address at the server](#2-point-your-address-at-the-server) · [3. Open your router](#3-open-your-router-only-at-home) · [4. Install](#4-install) · [5. Add people](#5-add-your-people) · [6. Phones and alerts](#6-phones-and-alerts) · [7. Keep it safe](#7-keep-it-safe) · [Something is not working](#something-is-not-working)
 
-## 1. Pick a machine
+### Words used here
 
-You can use an old laptop or desktop at home, or rent a small server (a VPS). Both run the same software.
+| Word | What it means |
+| --- | --- |
+| **Server** | A computer that stays on so people can always reach your chat |
+| **VPS** | A server you rent from a hosting company for a monthly fee |
+| **Domain** | A web address you buy, such as `example.com` |
+| **Terminal** | A window where you type commands instead of clicking |
+| **Router** | The box that connects your home to the internet |
 
-| | Old laptop or PC at home | Rented VPS |
+## 1. Get three things
+
+**A computer that stays on.** Pick one:
+
+| | An old laptop or PC at home | A rented VPS |
 | --- | --- | --- |
-| Cost | Electricity only | Monthly fee |
-| Who holds the disk | You | The hosting company |
-| Setup | Router ports must be opened | No router; public address included |
-| Power or internet cut | Server goes offline (a laptop battery covers short power cuts) | Rare |
-| Best for | Keeping data physically in your hands | Poor home internet, or a provider that blocks incoming connections |
+| Cost | Electricity | A monthly fee |
+| Who holds your data | You | The hosting company's disk, with messages still encrypted |
+| Extra work | You must change router settings (step 3) | None |
+| Choose this if | You want everything in your own hands | You want the easiest setup |
 
-### Hardware
+It needs at least 2 processor cores, 2 GB of memory and 40 GB of disk. 4 cores and 8 GB are more comfortable. This project itself runs on an old MSI GF63 laptop.
 
-| | Minimum | Recommended |
-| --- | --- | --- |
-| Processor | 2 cores, 64-bit | 4 cores |
-| Memory | 2 GB (4 GB if you also build on it) | 8 GB |
-| Disk | 40 GB SSD | 250 GB SSD or more; photos and files use most of it |
-| Internet | 10 Mbit/s upload | 20 Mbit/s upload or more, by cable |
-| Graphics card | Not needed | Not needed |
+**Ubuntu 24.04 on that computer.** Ubuntu is a free operating system.
 
-These are planning figures, not load-tested limits.
+- *VPS:* choose **Ubuntu 24.04** when you order it. Nothing to install.
+- *Old laptop or PC:* this **erases everything on it**, so copy your files off first. Then:
+  1. On another computer, download [Ubuntu Server 24.04](https://ubuntu.com/download/server) and write it to a USB stick with [balenaEtcher](https://etcher.balena.io/).
+  2. Plug the stick into the old computer and switch it on while tapping the boot menu key: F11 on MSI, often F12, F2 or Esc on others. Choose the USB stick.
+  3. Follow the screens. When asked, tick **Install OpenSSH server**. Write down the name and password you choose.
+  4. Connect it to your router with a cable.
 
-**A real example.** This project runs on an old MSI GF63 gaming laptop: Intel i5-11400H, 8 GB memory, 512 GB SSD, Ubuntu 24.04. With a small group and nobody active, all six containers together use about 250 MB of memory and almost no processor time. The laptop also runs several other services.
+**A domain.** Buy one from any domain seller, for example Namecheap or Cloudflare. If you own `example.com`, your chat can live at `chat.example.com` at no extra cost.
 
-## 2. Install Ubuntu
+> **Choose the chat address carefully.** It becomes part of every username and cannot be changed later without starting again.
 
-1. Download **Ubuntu Server 24.04 LTS** from [ubuntu.com/download/server](https://ubuntu.com/download/server). The desktop edition of 24.04 works too.
-2. Write it to a USB stick with [balenaEtcher](https://etcher.balena.io/) or Rufus. **Installing erases the computer's disk**, so copy off anything you need first.
-3. Start the computer from the USB stick. On MSI laptops press **F11** at power-on for the boot menu; other brands often use F12, F2 or Esc.
-4. During installation, tick **Install OpenSSH server**. Consider turning on **disk encryption (LUKS)**: it protects the data if the machine is stolen, but someone must type the passphrase after every restart.
-5. Connect the machine by network cable, sign in, and update it:
+## 2. Point your address at the server
 
-```sh
-sudo apt update && sudo apt upgrade -y
-sudo apt install -y git openssl
-```
+This tells the internet where your server is.
 
-For a VPS, choose the Ubuntu 24.04 image in your provider's control panel and start at step 5.
-
-## 3. Connect a domain
-
-You need a domain name, such as `example.com`, from any registrar. People will open `https://chat.example.com`.
-
-> **Choose carefully.** The address becomes part of every username (`@sam:chat.example.com`) and cannot be changed later without starting again.
-
-Find your public address by running `curl -4 ifconfig.me` on the server. Then add two records at your DNS provider:
+1. Find your server's public address, which is four numbers such as `203.0.113.10`. *VPS:* it is shown in your hosting account. *At home:* open [ipify.org](https://www.ipify.org/) on a device using the same internet connection.
+2. Sign in where you bought the domain and open its **DNS** settings.
+3. Add these two records:
 
 | Type | Name | Value |
 | --- | --- | --- |
-| A | `chat` | your public IPv4 address |
-| CNAME | `admin.chat` | `chat.example.com` |
+| A | `chat` | your server's public address |
+| A | `admin.chat` | the same address |
 
-- **Using Cloudflare?** Set both records to **DNS only** (grey cloud). The orange-cloud proxy does not carry calls and can block large files.
-- **Does your home address change?** Many home connections get a new address now and then. Use your router's Dynamic DNS feature or a small updater such as `ddclient`, or the site will stop loading after a change.
+If you use Cloudflare, click the orange cloud on both so it turns **grey** ("DNS only"). Calls do not work through the orange one.
 
-Check it with `getent hosts chat.example.com`. New records can take from minutes to a few hours.
+It can take from a few minutes to a few hours before the address works.
 
-## 4. Open your router (home servers only)
+## 3. Open your router (only at home)
 
-First, in your router's settings, reserve a fixed local address for the server. `ip -4 addr` on the server shows its current one, for example `192.168.1.50`. Then forward these ports to it:
+Skip this on a VPS. Your router blocks visitors by default, so you must let them through to the server.
 
-| Port | Type | Purpose |
+1. Open your router's settings page. Its address is usually printed on the router, often `192.168.1.1`.
+2. Find **DHCP** or **Address reservation** and give the server a fixed local address.
+3. Find **Port forwarding** and send these to that local address:
+
+| Port | Type | Used for |
 | --- | --- | --- |
-| 80 | TCP | Getting the HTTPS certificate |
-| 443 | TCP | The app |
+| 80 and 443 | TCP | Opening the app |
 | 3478 | TCP and UDP | Calls |
-| 49160–49200 | UDP | Calls |
+| 49160 to 49200 | UDP | Calls |
 
-Do **not** forward 22, 5174, 5432 or 8008.
+Do not open any other ports.
 
-> **Calls ring but have no sound or picture between different networks?** Port 3478 or 49160–49200 is closed, either in the router or in the server's firewall (see step 10).
+**Check that your provider allows this.** Your router shows an "Internet" or "WAN" address. If it differs from the one ipify.org showed, your provider shares one address between several homes and visitors cannot reach you. Ask them for a "public IPv4 address", or use a VPS.
 
-**Check for carrier-grade NAT.** Compare the internet (WAN) address in your router with the one from `curl -4 ifconfig.me`. If they differ, your provider shares one address between customers and incoming connections cannot reach you. Ask the provider for a public IPv4 address, or use a VPS.
+**Does your home address change now and then?** Turn on **Dynamic DNS** in the router, or the app stops opening after a change.
 
-## 5. Install Docker
+## 4. Install
 
-Docker runs every part of the server, so you do not install databases or web servers by hand.
+**Open a terminal on the server.** *At home:* sign in on the machine itself. *VPS:* on Windows open **PowerShell**, on a Mac open **Terminal**, then type `ssh root@` followed by your server's address, and enter the password from your hosting company. Nothing appears while you type a password; that is normal.
 
-```sh
-git clone https://github.com/randhawa2132/anomychat.git
-cd anomychat
-sudo bash infra/server/bootstrap-host.sh
-```
-
-Log out and back in, then check that `docker run --rm hello-world` prints a welcome message. The script supports Ubuntu 24.04; for other systems follow [Docker's instructions](https://docs.docker.com/engine/install/).
-
-## 6. Install AnomyChat
-
-Run these from the `anomychat` folder. Replace `chat.example.com` with your own address.
+**Copy this line, paste it, and press Enter:**
 
 ```sh
-# Build the app (uses Docker, so Node.js is not needed on the server)
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/app -w /app node:22 \
-  sh -c "npm ci && npm run build"
-
-# Create the server's keys and settings, then publish the app
-bash infra/server/setup.sh chat.example.com
-bash infra/server/deploy-web.sh
-
-# Start everything
-cd infra/server
-docker compose up -d --build
-docker compose ps
+curl -fsSL https://raw.githubusercontent.com/randhawa2132/anomychat/main/install.sh -o install.sh && bash install.sh
 ```
 
-Every line in the last command's output should say `Up`. The HTTPS certificate is obtained automatically within a minute or two.
+It checks the computer, then asks three questions:
 
-Using **mobile data, not your home Wi-Fi**, open `https://chat.example.com`. You should see the sign-in page.
+1. **Your web address**, such as `chat.example.com`. It also tells you if step 2 is not ready yet.
+2. **Whether to set up calls.** Press Enter for yes.
+3. **Your administrator name**, for the account that manages members.
 
-`setup.sh` creates secret keys in `infra/server/.env` and `infra/server/data/`. Never share them or upload them to GitHub.
+It then installs everything, which takes roughly 5 to 20 minutes, and asks you to choose the administrator's password. Use at least 12 characters and keep it somewhere safe.
 
-### What was installed
+When it says **Done**, switch your phone to **mobile data** and open your address. You should see the sign-in page. The secure padlock can take a minute or two to appear the first time.
 
-| Part | Job |
-| --- | --- |
-| [Caddy](https://caddyserver.com/) | HTTPS and automatic certificates |
-| [Synapse](https://github.com/element-hq/synapse) | The Matrix server: accounts, rooms, message delivery |
-| PostgreSQL | Database |
-| Push gateway | Sends "New message" and "Incoming call" alerts without message content |
-| Admin panel | Accounts, rooms and branding |
-| [coturn](https://github.com/coturn/coturn) (step 8) | Helps calls connect between different networks |
+You can read [the installer](../install.sh) before running it. Prefer to do every step yourself? See the [deployment reference](DEPLOYMENT.md).
 
-## 7. Create accounts
+## 5. Add your people
 
-Strangers cannot register: only you create accounts. Make the first administrator from `infra/server`:
+Nobody can sign up by themselves. You create each account.
+
+1. Open `https://admin.` followed by your address, for example `https://admin.chat.example.com`, and sign in with the administrator account.
+2. Create an account for each person, **and one for yourself**. Keep the administrator account for managing only.
+3. Give each person their password face to face or by phone.
+4. Ask everyone to do two things at first sign-in: **change the password** and **save the recovery key**.
+
+> **What is the recovery key?** Messages are locked so that nobody else can read them, not even you as the owner. The recovery key is each person's spare key. If someone loses their phone and has no recovery key, their old messages are gone for good.
+
+To start chatting, press **+** next to Rooms, give the room a name, and type a username. The other person accepts the invitation under **Alerts**.
+
+## 6. Phones and alerts
+
+- **Android:** install the app from the [Releases page](https://github.com/randhawa2132/anomychat/releases). Android asks permission to install it, because it does not come from the Play Store. Open it and type your address, username and password.
+- **iPhone:** open your address in Safari, tap **Share**, then **Add to Home Screen**. Open it from the new icon.
+- **Computer:** open your address in Chrome, Edge, Firefox or Safari.
+
+Turn on alerts in **Settings → Notifications**.
+
+**One limit:** the ready-made Android app can chat and call on your server, but it cannot ring while it is closed. That needs a free Google Firebase project and your own copy of the app. A technical friend can follow [Android setup](ANDROID.md#enable-android-background-alerts). Alerts from Chrome on Android work without this.
+
+## 7. Keep it safe
+
+**Make backups.** If the disk breaks and you have no copy, everything is lost. [Operations](OPERATIONS.md) explains how. This part is more technical, so ask for help if you need it, but do not skip it.
+
+**Install updates.** Run the same line from step 4 again. It sees that AnomyChat is installed and offers to update it. Accounts and chats are kept.
+
+**Let Ubuntu update itself:**
 
 ```sh
-docker compose exec synapse register_new_matrix_user -c /data/homeserver.yaml http://localhost:8008
+sudo apt install -y unattended-upgrades
 ```
 
-Use a long password and answer **yes** to "Make admin". Then:
+**Lock the door (recommended, more technical).** This blocks unused ports, stops password guessing over the network, and keeps a laptop running with its lid closed. Afterwards you can only sign in remotely with a key file, so set that up first:
 
-1. Open `https://admin.chat.example.com`, sign in, and add your members.
-2. Give each person their temporary password face to face or by phone.
-3. Ask each person to sign in, **change the password**, and **save their recovery key**.
-
-> **The recovery key matters.** Messages are encrypted, so nobody, including you, can restore someone's old messages without it. A device that is still signed in and unlocked can make a new key in Settings. Otherwise, **Lost your recovery key?** starts over without the old messages.
-
-Use the administrator account only for administration, and a normal account for chatting.
-
-## 8. Make calls reliable
-
-Calls between home Wi-Fi and mobile networks usually need a relay. From `infra/server`:
-
-```sh
-bash setup-turn.sh YOUR_PUBLIC_IPV4 YOUR_SERVER_LOCAL_IPV4
-docker compose --profile turn up -d turn
-docker compose restart synapse
-```
-
-At home the second address is the local one, such as `192.168.1.50`. On a VPS without a private address, enter the public address twice. Test a call with one person on Wi-Fi and the other on mobile data. Group calls support up to 6 people.
-
-## 9. Notifications
-
-- **Browsers:** each person turns alerts on in **Settings → Notifications**. On iPhone, first use **Share → Add to Home Screen** and open the app from there.
-- **Android app:** background alerts need a free Firebase project. Follow [Android setup](ANDROID.md#enable-android-background-alerts).
-
-## 10. Lock down the machine
-
-**On a VPS that only has `root`:** create your own account first with `adduser you` and `usermod -aG sudo you`, and use it below. The script turns off `root` sign-in.
-
-1. From your own computer, set up key sign-in: `ssh-keygen -t ed25519`, then `ssh-copy-id you@192.168.1.50`. Open a second terminal and confirm it works **before continuing**, or you may lock yourself out.
-2. For a home server, run this with your own network range. It turns off SSH passwords, allows SSH only from your network, blocks unused ports, and keeps a laptop running with its lid closed:
+1. *VPS with only `root`:* make your own account with `adduser sam`, then `usermod -aG sudo sam`. Use it from now on, because `root` sign-in is turned off.
+2. On your own computer run `ssh-keygen -t ed25519`, then copy the key to the server with `ssh-copy-id sam@YOUR_SERVER_ADDRESS`.
+3. Open a **second** terminal window and check that you can sign in without the password. **Do not continue until this works**, or you can lock yourself out.
+4. On the server, go to the AnomyChat folder: `cd ~/anomychat`, or `cd /opt/anomychat` if you installed as `root`. Then run this with your home network's range:
 
    ```sh
    sudo bash infra/server/harden-host.sh 192.168.1.0/24
    ```
 
-   On a VPS, use your own home address followed by `/32` instead, and make sure the provider offers a rescue console in case that address changes.
-3. If you set up calls, open their ports:
+   On a VPS, use your home's public address followed by `/32`, and check that your hosting company offers a "rescue console" in case that address changes.
+5. Open the ports for calls again:
 
    ```sh
    sudo ufw allow 3478
    sudo ufw allow 49160:49200/udp
    ```
 
-4. Install security updates automatically: `sudo apt install -y unattended-upgrades`.
+## Something is not working
 
-## 11. Back up
-
-Set up [encrypted backups](OPERATIONS.md) to a different disk or location, and practise restoring one. A server without a tested backup is one disk failure away from losing everything.
-
-To update later, follow [Update code](DEPLOYMENT.md#update-code-without-overwriting-branding-or-data).
-
-## When something does not work
-
-| Problem | Likely cause |
+| What you see | What to do |
 | --- | --- |
-| Site works on mobile data but not home Wi-Fi | Your router cannot loop back to itself. Add a local DNS entry pointing the domain at the server's local address |
-| Site does not load anywhere | Check DNS, ports 80 and 443, and carrier-grade NAT (step 4) |
-| Certificate warning | Port 80 or DNS is not ready. See `docker compose logs caddy` |
-| `permission denied` from Docker | Log out and back in after step 5 |
-| `Pool overlaps` when starting | Another Docker network uses the same range. Change `EDGE_SUBNET` in `.env` and the matching `ip_range_whitelist` in `data/synapse/homeserver.yaml` |
-| Calls connect without sound | TURN ports are not open (steps 4, 8 and 10), or your public address changed |
-| A part keeps restarting | `docker compose ps`, then `docker compose logs NAME` |
+| The page does not open anywhere | Check the DNS records (step 2) and, at home, ports 80 and 443 (step 3) |
+| It opens on mobile data but not on home Wi-Fi | Your router cannot reach itself. Look for **NAT loopback** or **Hairpin NAT** in its settings |
+| "Not secure" warning | Wait five minutes. If it stays, port 80 is closed or the DNS records are wrong |
+| Calls ring but there is no sound or picture | Ports 3478 and 49160 to 49200 are closed, or your public address changed |
+| The installer stopped | Read the last line, fix that, and run it again |
+| The installer says another website is running | Something else uses this computer for web pages. Use a different computer |
+| "Older installation that needs one manual step" | Follow [Update code](DEPLOYMENT.md#update-code-without-overwriting-branding-or-data) |
+
+Still stuck? Open the AnomyChat folder and run `cd infra/server && docker compose ps`. Every line should say `Up`. For one that does not, `docker compose logs NAME` shows why. You can [ask for help on GitHub](https://github.com/randhawa2132/anomychat/issues). Remove your address, names and passwords from anything you paste there.
+
+---
+
+Made by **Sukh Randhawa** · [techydezires.com](https://techydezires.com)

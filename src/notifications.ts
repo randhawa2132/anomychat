@@ -132,14 +132,17 @@ export async function disableWebPush(client: MatrixClient, userId: string): Prom
   if (failure) throw failure;
 }
 
-type Ring = { video?: boolean; state?: "missed" | "answered" };
-/** Starts ringing the other people in the room, or stops it. Best effort. */
-export async function ringRoom(client: MatrixClient, roomId: string, ring: Ring = {}): Promise<void> {
+/** `shared` lists rooms that show invited people already know the caller. */
+type Ring = { video?: boolean; state?: "missed" | "answered"; shared?: string[]; ring?: string };
+/** Starts ringing the other people in the room, or stops it. Returns the ring's id, so a late "missed" cannot end a newer ring. Best effort. */
+export async function ringRoom(client: MatrixClient, roomId: string, ring: Ring = {}): Promise<string> {
   const accessToken = client.getAccessToken();
-  if (!accessToken) return;
+  const id = ring.ring ?? crypto.randomUUID();
+  if (!accessToken) return id;
   await fetch(new URL("/_push/v1/ring", client.getHomeserverUrl()), {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ roomId, ...ring }),
+    body: JSON.stringify({ roomId, ...ring, ...(ring.state === "answered" ? {} : { ring: id }) }),
   }).catch(() => {});
+  return id;
 }
