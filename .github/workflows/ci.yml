@@ -45,3 +45,44 @@ jobs:
       - run: npm run mobile:sync
       - run: sh ./gradlew --no-daemon :app:compileDebugJavaWithJavac
         working-directory: android
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - name: Build for the simulator
+        working-directory: ios/App
+        run: xcodebuild -project App.xcodeproj -scheme App -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Start it on a simulated iPhone
+        working-directory: ios/App
+        run: |
+          phone=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$phone" org.anomychat.app
+          sleep 25
+          xcrun simctl io "$phone" screenshot start.png
+          xcrun simctl spawn "$phone" launchctl list | grep org.anomychat.app
+      - name: Build for iPhone, unsigned
+        working-directory: ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry AnomyChat-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone
+          path: |
+            ios/App/start.png
+            ios/App/AnomyChat-unsigned.ipa
