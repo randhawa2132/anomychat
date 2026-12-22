@@ -43,9 +43,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
   return node;
 }
 
-export async function joinGroupCall(client: MatrixClient, room: Room, video: boolean, title: string, status: (text: string) => void): Promise<void> {
-  if (current) { status("Finish the current call first."); return; }
-  if (room.getJoinedMemberCount() > maxGroupCallSize) { status(`Group calls support up to ${maxGroupCallSize} people.`); return; }
+export async function joinGroupCall(client: MatrixClient, room: Room, video: boolean, title: string, nameOf: (userId: string) => string, status: (text: string) => void): Promise<boolean> {
+  if (current) { status("Finish the current call first."); return false; }
+  if (room.getJoinedMemberCount() > maxGroupCallSize) { status(`Group calls support up to ${maxGroupCallSize} people.`); return false; }
   await client.waitUntilRoomReadyForGroupCalls(room.roomId);
   const call = client.getGroupCallForRoom(room.roomId)
     ?? await client.createGroupCall(room.roomId, video ? GroupCallType.Video : GroupCallType.Voice, false, GroupCallIntent.Room);
@@ -64,6 +64,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   dialog.showModal();
 
   const tiles = new Map<string, HTMLVideoElement>();
+  let closed = false;
   const render = (): void => {
     const feeds: CallFeed[] = call.userMediaFeeds;
     const keep = new Set<string>();
@@ -75,23 +76,27 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
         video = el("video", "group-call-tile");
         video.autoplay = true;
         video.playsInline = true;
-        video.dataset.label = room.getMember(feed.userId)?.name || feed.userId;
         tiles.set(id, video);
-        grid.append(video);
+        const tile = el("figure", "group-call-person");
+        tile.append(video, el("figcaption", "", feed.isLocal() ? "You" : nameOf(feed.userId)));
+        grid.append(tile);
       }
       video.muted = feed.isLocal();
       if (video.srcObject !== feed.stream) video.srcObject = feed.stream;
       video.classList.toggle("no-video", feed.isVideoMuted());
       void video.play().catch(() => {});
     }
-    for (const [id, video] of tiles) if (!keep.has(id)) { video.srcObject = null; video.remove(); tiles.delete(id); }
+    for (const [id, video] of tiles) if (!keep.has(id)) { video.srcObject = null; video.parentElement?.remove(); tiles.delete(id); }
     grid.dataset.count = String(tiles.size);
     const others = call.participants.size - 1;
     if (call.state === GroupCallState.Entered) feedback.textContent = others > 0 ? `${others + 1} in call` : "Waiting for others to join…";
     mic.textContent = call.isMicrophoneMuted() ? "Unmute" : "Mute";
     camera.textContent = call.isLocalVideoMuted() ? "Camera on" : "Camera off";
   };
+  const showError = (error: Error): void => { feedback.textContent = `Call error: ${error.message}`; };
   const end = (): void => {
+    closed = true;
+    call.off(GroupCallEvent.Error, showError);
     call.off(GroupCallEvent.UserMediaFeedsChanged, render);
     call.off(GroupCallEvent.ParticipantsChanged, render);
     call.off(GroupCallEvent.LocalMuteStateChanged, render);
@@ -105,16 +110,20 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   call.on(GroupCallEvent.ParticipantsChanged, render);
   call.on(GroupCallEvent.LocalMuteStateChanged, render);
   call.on(GroupCallEvent.GroupCallStateChanged, render);
-  call.on(GroupCallEvent.Error, (error) => { feedback.textContent = `Call error: ${error.message}`; });
+  call.on(GroupCallEvent.Error, showError);
   mic.addEventListener("click", () => void call.setMicrophoneMuted(!call.isMicrophoneMuted()));
   camera.addEventListener("click", () => void call.setLocalVideoMuted(!call.isLocalVideoMuted()));
   leave.addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", end, { once: true });
   try {
     await call.enter();
+    // Closed while joining: leave, or the microphone stays live with no window.
+    if (closed) { call.leave(); return false; }
     render();
+    return true;
   } catch (error) {
     feedback.textContent = `Could not join: ${error instanceof Error ? error.message : String(error)}`;
     if (current === call) current = null;
+    return false;
   }
 }

@@ -90,6 +90,15 @@ function validFcmToken(value) {
 // The second entry is the pre-rename app id, still present on older pushers.
 const appIds = ["org.anomychat.web", "com.sales_messenger.web"];
 const recentEvents = new Map();
+const recentRings = new Map();
+const maxRingMembers = 6;
+function validRoomId(value) {
+  return typeof value === "string" && /^![A-Za-z0-9._~:=-]{1,255}$/.test(value);
+}
+async function joinedMembers(request, roomId) {
+  const result = await fetch(`${synapseUrl}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/joined_members`, { headers: { Authorization: request.headers.authorization }, signal: AbortSignal.timeout(5000) });
+  return result.ok ? Object.keys((await result.json()).joined || {}) : null;
+}
 const recentTests = new Map();
 const server = createServer(async (request, response) => {
   try {
@@ -149,13 +158,36 @@ const server = createServer(async (request, response) => {
       recentTests.set(pushKey, Date.now());
       for (const key of recentTests.keys()) if (!subscriptions[key]) recentTests.delete(key);
       try {
-        if (item.kind === "fcm") await sendFcm(item.registrationToken, true);
+        if (item.kind === "fcm") await sendFcm(item.registrationToken, "test");
         else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "Test alert", body: "Background alerts are ready on this device.", url: "/" }), { TTL: 60, urgency: "normal" });
         return json(response, 200, { accepted: true });
       } catch (error) {
         console.warn("Test push failed with provider status:", error.statusCode || "network error");
         return json(response, 502, { error: "Push provider did not accept the test alert" });
       }
+    }
+    if (request.method === "POST" && path === "/_push/v1/ring") {
+      const caller = await userId(request);
+      if (!caller) return json(response, 401, { error: "Sign in to call" });
+      const { roomId } = await body(request);
+      if (!validRoomId(roomId)) return json(response, 400, { error: "Invalid room" });
+      // Synapse only lists members to someone who is in the room.
+      const members = await joinedMembers(request, roomId);
+      if (!members?.includes(caller)) return json(response, 403, { error: "Join the room to call" });
+      if (members.length > maxRingMembers) return json(response, 400, { error: "This room is too large to call" });
+      const now = Date.now();
+      for (const [key, timestamp] of recentRings) if (timestamp < now - 60000) recentRings.delete(key);
+      if (recentRings.has(`caller ${caller}`) && now - recentRings.get(`caller ${caller}`) < 10000) return json(response, 429, { error: "Wait a moment before calling again" });
+      recentRings.set(`caller ${caller}`, now);
+      const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner));
+      const results = await Promise.allSettled(targets.map(async (item) => {
+        if (item.kind === "fcm") await sendFcm(item.registrationToken, "call", roomId);
+        else await webpush.sendNotification(item.subscription, JSON.stringify({ kind: "call", title: "Incoming call", body: "Tap to open the app and answer.", roomId }), { TTL: 45, urgency: "high" });
+        recentRings.set(`${item.owner} ${roomId}`, now);
+      }));
+      const failed = results.filter((result) => result.status === "rejected").length;
+      if (failed) console.warn("Call alerts not accepted by the push provider:", failed);
+      return json(response, 200, { sent: results.length - failed });
     }
     if (request.method === "POST" && path === "/_matrix/push/v1/notify") {
       const notification = (await body(request)).notification;
@@ -167,13 +199,15 @@ const server = createServer(async (request, response) => {
         if (!item || (item.kind === "fcm" ? device.app_id !== "org.anomychat.android" : !appIds.includes(device.app_id)) || !equalSecret(device.data?.gateway_token, item.token)) { rejected.push(device.pushkey); continue; }
         if (!notification.event_id) continue;
         // Room IDs are opaque; content never reaches the gateway.
-        const roomId = typeof notification.room_id === "string" && /^![A-Za-z0-9._~:=-]{1,255}$/.test(notification.room_id) ? notification.room_id : undefined;
+        const roomId = validRoomId(notification.room_id) ? notification.room_id : undefined;
         const duplicateKey = `${device.pushkey}:${notification.event_id}`;
         if (recentEvents.has(duplicateKey)) continue;
+        // Call setup events follow a ring at once; don't alert for each of them.
+        if (roomId && Date.now() - (recentRings.get(`${item.owner} ${roomId}`) || 0) < 8000) continue;
         try {
-          if (item.kind === "fcm") await sendFcm(item.registrationToken, false, roomId);
+          if (item.kind === "fcm") await sendFcm(item.registrationToken, "message", roomId);
           // High urgency: delivered at once even in battery saver.
-          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New activity", body: "Open the app to view your encrypted messages.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high" });
+          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New message", body: "Open the app to read it.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high" });
           recentEvents.set(duplicateKey, Date.now());
         } catch (error) {
           if (error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered") { delete subscriptions[device.pushkey]; rejected.push(device.pushkey); await save(); }

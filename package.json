@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "admin:local": "node infra/local/admin-server.mjs",
     "mobile:sync": "npm run build && node scripts/sync-native-branding.mjs && cap sync",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs infra/local/push/fcm.test.mjs"
+    "test": "node --experimental-strip-types --test tests/*.test.mjs infra/local/push/*.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",

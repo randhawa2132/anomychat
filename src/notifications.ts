@@ -125,3 +125,14 @@ export async function disableWebPush(client: MatrixClient, userId: string): Prom
   localStorage.removeItem(keyName(userId));
   if (failure) throw failure;
 }
+
+/** Sends an "Incoming call" alert to the other people in the room. Best effort. */
+export async function ringRoom(client: MatrixClient, roomId: string): Promise<void> {
+  const accessToken = client.getAccessToken();
+  if (!accessToken) return;
+  await fetch(new URL("/_push/v1/ring", client.getHomeserverUrl()), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ roomId }),
+  }).catch(() => {});
+}

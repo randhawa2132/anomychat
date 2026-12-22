@@ -8,13 +8,13 @@ export async function createFcm(path) {
   const { project_id: projectId, client_email: email, private_key: key } = serviceAccount;
   if (!/^[a-z][a-z0-9-]{3,63}$/.test(projectId) || typeof email !== "string" || typeof key !== "string") throw new Error("Invalid Firebase service account file");
   const auth = new JWT({ email, key, scopes: ["https://www.googleapis.com/auth/firebase.messaging"] });
-  return async (registrationToken, test = false, roomId) => {
+  return async (registrationToken, kind = "message", roomId) => {
     const { token } = await auth.getAccessToken();
     if (!token) throw new Error("Firebase service account could not obtain an access token");
     const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ message: fcmPayload(registrationToken, test, roomId) }),
+      body: JSON.stringify({ message: fcmPayload(registrationToken, kind, roomId) }),
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) {
@@ -26,12 +26,26 @@ export async function createFcm(path) {
   };
 }
 
-export function fcmPayload(registrationToken, test = false, roomId) {
+const text = {
+  message: ["New message", "Open the app to read it."],
+  call: ["Incoming call", "Tap to open the app and answer."],
+  test: ["Test alert", "Background alerts are ready on this device."],
+};
+
+/** Generic wording only: Google never sees names or message text. */
+export function fcmPayload(registrationToken, kind = "message", roomId) {
+  const call = kind === "call";
+  const [title, body] = text[kind];
   return {
     token: registrationToken,
-    notification: { title: test ? "Test alert" : "New activity", body: test ? "Background alerts are ready on this device." : "Open the app to view your encrypted messages." },
-    // One notification per room.
-    android: { priority: "high", ...(roomId ? { notification: { tag: roomId } } : {}) },
+    notification: { title, body },
+    android: {
+      priority: "high",
+      // A call alert is useless once the call has stopped ringing.
+      ...(call ? { ttl: "45s" } : {}),
+      // One alert per room and kind; channels are created in MainActivity.
+      notification: { channel_id: call ? "calls" : "messages", ...(roomId ? { tag: `${kind}:${roomId}` } : {}) },
+    },
     ...(roomId ? { data: { roomId } } : {}),
   };
 }

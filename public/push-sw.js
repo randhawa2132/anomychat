@@ -2,13 +2,16 @@ self.addEventListener("push", (event) => {
   let message = {};
   try { message = event.data?.json() || {}; } catch { /* Use generic text. */ }
   const roomId = typeof message.roomId === "string" && message.roomId.startsWith("!") ? message.roomId : "";
-  event.waitUntil(self.registration.showNotification(message.title || "New activity", {
-    body: message.body || "Open the app to view your encrypted messages.",
+  const call = message.kind === "call";
+  event.waitUntil(self.registration.showNotification(message.title || "New message", {
+    body: message.body || "Open the app to read it.",
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
     // One alert per room; still sounds for each new message.
-    tag: roomId ? `room:${roomId}` : "messenger-activity",
+    tag: roomId ? `${call ? "call" : "room"}:${roomId}` : "messenger-activity",
     renotify: true,
+    requireInteraction: call,
+    ...(call ? { vibrate: [600, 300, 600, 300, 600] } : {}),
     data: { url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/", roomId },
   }));
 });

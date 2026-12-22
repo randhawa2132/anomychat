@@ -13,6 +13,27 @@ export function nativePushAvailable(): boolean {
   return Capacitor.getPlatform() === "android";
 }
 
+const optOutKey = (userId: string) => `anomychat-android-push-off-v1:${userId}`;
+
+/** Remembers that the user turned Android alerts off, so sign-in doesn't turn them back on. */
+export function setNativePushOptOut(userId: string, off: boolean): void {
+  if (off) localStorage.setItem(optOutKey(userId), "1");
+  else localStorage.removeItem(optOutKey(userId));
+}
+
+/** MainActivity adds the "calls" channel only when the APK includes Firebase. Unknown before Android 8. */
+async function firebaseIncluded(): Promise<boolean | null> {
+  try { return (await PushNotifications.listChannels()).channels.some((channel) => channel.id === "calls"); }
+  catch { return null; }
+}
+
+/** Turns Android alerts on at sign-in and refreshes the device token on each start. */
+export async function startNativePush(client: MatrixClient, userId: string, appName: string): Promise<void> {
+  if (!nativePushAvailable() || localStorage.getItem(optOutKey(userId))) return;
+  if (!nativePushEnabled(userId) && await firebaseIncluded() !== true) return;
+  await enableNativePush(client, userId, appName);
+}
+
 export function nativePushEnabled(userId: string): boolean {
   return !!localStorage.getItem(keyName(userId));
 }
@@ -27,6 +48,8 @@ export async function enableNativePush(client: MatrixClient, userId: string, app
   if (!nativePushAvailable()) throw new Error("Android push is unavailable on this device.");
   const accessToken = client.getAccessToken();
   if (!accessToken) throw new Error("Sign in before enabling alerts.");
+  // Registering without Firebase crashes the app.
+  if (await firebaseIncluded() === false) throw new Error("This app build has no Firebase setup, so background alerts are unavailable.");
   const permission = await PushNotifications.requestPermissions();
   if (permission.receive !== "granted") throw new Error("Allow notifications in Android settings to enable alerts.");
 

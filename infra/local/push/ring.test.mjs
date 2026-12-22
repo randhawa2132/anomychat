@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+// Stand-in for Synapse: tokens are user names; only alice and bob are in the room.
+const synapse = createServer((request, response) => {
+  const user = `@${request.headers.authorization?.slice(7)}:example.com`;
+  const known = ["@alice:example.com", "@mallory:example.com"].includes(user);
+  const members = request.url.includes("/joined_members");
+  const allowed = members ? user === "@alice:example.com" : known;
+  response.writeHead(allowed ? 200 : members ? 403 : 401);
+  response.end(JSON.stringify(members ? { joined: { "@alice:example.com": {}, "@bob:example.com": {} } } : { user_id: user }));
+});
+await new Promise((resolve) => synapse.listen(0, "127.0.0.1", resolve));
+process.env.SYNAPSE_URL = `http://127.0.0.1:${synapse.address().port}`;
+process.env.PUSH_DATA_DIR = await mkdtemp(join(tmpdir(), "push-"));
+process.env.PUBLIC_PUSH_GATEWAY_URL = "https://example.com/_matrix/push/v1/notify";
+await import("./server.mjs");
+after(() => setTimeout(() => process.exit(), 50));
+
+const ring = (token, roomId) => fetch("http://127.0.0.1:3000/_push/v1/ring", {
+  method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: JSON.stringify({ roomId }),
+}).then((response) => response.status);
+
+test("only signed-in room members can ring a room, and not repeatedly", async () => {
+  assert.equal(await ring("", "!room:example.com"), 401);
+  assert.equal(await ring("mallory", "!room:example.com"), 403);
+  assert.equal(await ring("alice", "../admin"), 400);
+  assert.equal(await ring("alice", "!room:example.com"), 200);
+  assert.equal(await ring("alice", "!room:example.com"), 429);
+});

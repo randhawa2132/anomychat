@@ -12,10 +12,11 @@ import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEv
 import { allowCallsInRoom, callStateEvents, groupCallLive, inGroupCall, joinGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
 import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor } from "@capacitor/core";
+import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
 import { decryptMedia, encryptMedia, sameOriginMediaUrl, type EncryptedMedia } from "./media";
-import { disableWebPush, enableWebPush, refreshWebPush, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
-import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, onNativeAlertOpened, sendNativePushTest } from "./native-notifications";
+import { disableWebPush, enableWebPush, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
+import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, onNativeAlertOpened, sendNativePushTest, setNativePushOptOut, startNativePush } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
 import { absorbPrivateMeta, clearPrivateMeta, loadPrivateMeta, migratePlaintextMeta, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
@@ -247,30 +248,32 @@ function handleViewOnceReceipt(event: MatrixEvent): void {
   void target.redactEvent(roomId, eventId).catch(() => {}).finally(() => redactionsInFlight.delete(eventId));
 }
 
-async function logScreenshot(roomId: string): Promise<void> {
+async function logCapture(kind: CaptureKind): Promise<void> {
   const target = client;
   const sender = currentSession?.userId;
-  if (!target?.getRoom(roomId)?.hasEncryptionStateEvent() || !sender) return;
+  const roomId = activeSection === "chats" ? activeRoomId : null;
+  if (!roomId || !sender || !target?.getRoom(roomId)?.hasEncryptionStateEvent()) return;
   const now = Date.now();
   if (now - lastScreenshotSignal < 2000) return;
   lastScreenshotSignal = now;
   try {
     await target.sendMessage(roomId, {
       msgtype: sdk.MsgType.Notice,
-      body: `${sender} took a screenshot`,
+      body: `${sender} ${captureText(kind)}`,
       [customKey("screenshot")]: true,
+      [customKey("capture_kind")]: kind,
     } as RoomMessageEventContent);
-    setStatus("Screenshot notice added to the room");
-  } catch (error) { setStatus(`Could not log screenshot: ${errorMessage(error)}`); }
+    setStatus("The room was told about this screen capture");
+  } catch (error) { setStatus(`Could not log the screen capture: ${errorMessage(error)}`); }
 }
-window.addEventListener("keydown", (event) => {
-  if (event.key === "PrintScreen" && activeRoomId && activeSection === "chats") void logScreenshot(activeRoomId);
-});
-// Both spellings: an already-installed APK still dispatches the pre-rename name.
+// Windows sends only keyup for PrintScreen.
+for (const name of ["keydown", "keyup"] as const) {
+  window.addEventListener(name, (event) => { if (isCaptureShortcut(event)) void logCapture("shortcut"); });
+}
+window.addEventListener("beforeprint", () => void logCapture("print"));
+// Sent by the native apps. Both spellings: an old APK still uses the pre-rename name.
 for (const name of ["anomychat-screenshot", "sales-messenger-screenshot"]) {
-  window.addEventListener(name, () => {
-    if (activeRoomId && activeSection === "chats") void logScreenshot(activeRoomId);
-  });
+  window.addEventListener(name, (event) => void logCapture(captureKind((event as CustomEvent).detail)));
 }
 
 function presenceLabel(userId: string): string {
@@ -938,7 +941,7 @@ async function connect(session: SavedSession): Promise<void> {
   await next.startClient({ initialSyncLimit: 30 });
   renderApp();
   void refreshWebPush(next, session.userId, brandName).catch((error) => setStatus(`Background alerts need attention: ${errorMessage(error)}`));
-  if (nativePushAvailable() && nativePushEnabled(session.userId)) void enableNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
+  void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
   void refreshRecoveryState(next);
 }
 
@@ -1422,7 +1425,7 @@ function roomDetails(roomId: string): void {
     list.append(item);
   }
   dialog.append(list, feedback);
-  dialog.append(element("p", "muted", "Screenshot notices are automatic in the Android 14+ native app for supported captures. Browser detection is best effort; use Log a screenshot I took from the room menu when needed."));
+  dialog.append(element("p", "muted", "The Android app blocks screenshots. The iPhone app and printing are logged here automatically. Browsers cannot detect every screenshot or recording."));
   const done = element("button", "text-button", "Close");
   done.type = "button";
   done.addEventListener("click", () => dialog.close());
@@ -1785,6 +1788,7 @@ async function startCall(roomId: string, video: boolean): Promise<void> {
   try {
     if (video) await call.placeVideoCall();
     else await call.placeVoiceCall();
+    void ringRoom(target, roomId);
   } catch (error) {
     if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
     setStatus(`Call failed: ${errorMessage(error)}`);
@@ -2054,7 +2058,8 @@ function activityNotifications(): ActivityNotification[] {
       if (event.isDecryptionFailure()) return [{ roomId: room.roomId, title: "Encrypted activity", detail: roomTitle(room, ownId), timestamp: event.getTs() }];
       const content = event.getContent();
       if (event.getType() === "m.call.invite") return [{ roomId: room.roomId, title: "Incoming call", detail: roomTitle(room, ownId), timestamp: event.getTs() }];
-      if (event.getType() !== "m.room.message" || flag(content, "picture") || flag(content, "view_once_receipt") || flag(content, "screenshot")) return [];
+      if (event.getType() !== "m.room.message" || flag(content, "picture") || flag(content, "view_once_receipt")) return [];
+      if (flag(content, "screenshot")) return [{ roomId: room.roomId, title: "Screen capture notice", detail: roomTitle(room, ownId), timestamp: event.getTs() }];
       if (messageExpiry(event) && messageExpiry(event)! <= Date.now()) return [];
       const mentioned = Array.isArray(content["m.mentions"]?.user_ids) && content["m.mentions"].user_ids.includes(ownId);
       return [{ roomId: room.roomId, title: mentioned ? "You were mentioned" : "New message", detail: roomTitle(room, ownId), timestamp: event.getTs() }];
@@ -2167,8 +2172,8 @@ function renderApp(): void {
     try {
       if (!pushAvailable) throw new Error("Alerts are unavailable in this app session. Open the installed Android app or an HTTPS browser that supports push.");
       if (nativePushAvailable()) {
-        if (nativePushEnabled(owner)) { await disableNativePush(target, owner); pushFeedbackText = "Background push disabled on this device."; }
-        else { await enableNativePush(target, owner, brandName); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
+        if (nativePushEnabled(owner)) { await disableNativePush(target, owner); setNativePushOptOut(owner, true); pushFeedbackText = "Background push disabled on this device."; }
+        else { await enableNativePush(target, owner, brandName); setNativePushOptOut(owner, false); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
       } else if (webPushEnabled(owner)) { await disableWebPush(target, owner); pushFeedbackText = "Background push disabled on this device."; }
       else { await enableWebPush(target, owner, brandName); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
     } catch (error) { pushFeedbackText = `Push setup failed: ${errorMessage(error)}`; }
@@ -2514,7 +2519,7 @@ function renderApp(): void {
             if (!target || !ownId) return;
             try {
               if (!roomAllowsCalls(room, ownId) && !await allowCallsInRoom(target, room)) { setStatus("Ask a room admin to allow calls in this room."); return; }
-              await joinGroupCall(target, room, video, roomTitle(room, ownId), setStatus);
+              if (await joinGroupCall(target, room, video, roomTitle(room, ownId), (userId) => senderName(room, userId), setStatus) && !live) void ringRoom(target, room.roomId);
             } catch (error) { setStatus(`Call failed: ${errorMessage(error)}`); }
           });
           roomActions.append(callButton);
@@ -2526,10 +2531,6 @@ function renderApp(): void {
       clear.type = "button";
       clear.addEventListener("click", () => void clearRoomChat(room.roomId));
       menuItems.append(clear);
-      const screenshot = element("button", "text-button", "Log a screenshot I took");
-      screenshot.type = "button";
-      screenshot.addEventListener("click", () => void logScreenshot(room.roomId));
-      menuItems.append(screenshot);
     }
     const remove = element("button", "text-button menu-danger", "Delete room");
     remove.type = "button";
@@ -2664,7 +2665,7 @@ function renderApp(): void {
           continue;
         }
         if (flag(message, "screenshot") === true) {
-          timeline.append(element("div", "call-entry", `${senderName(room, event.getSender())} took a screenshot · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
+          timeline.append(element("div", "call-entry", `${senderName(room, event.getSender())} ${captureText(captureKind(flag(message, "capture_kind")))} · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
           continue;
         }
         if (flag(message, "view_once_receipt")) {
