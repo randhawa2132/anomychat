@@ -841,6 +841,7 @@ function renderLogin(): void {
       };
       const password = passInput.value;
       passInput.value = "";
+      skipMetaMigration(session.userId);
       try { await connect(session); }
       catch (error) {
         // Don't leave an orphaned device on the server.
@@ -849,7 +850,6 @@ function renderLogin(): void {
       }
       saveSession(session);
       offerRecoveryAfterLogin = true;
-      skipMetaMigration(session.userId);
       await ensureCrossSigning(client!, session.userId, { password });
     } catch (error) {
       setStatus(`Sign-in failed: ${loginErrorMessage(error)}`);
