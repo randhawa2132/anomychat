@@ -13,6 +13,7 @@ export function nativePushAvailable(): boolean {
   return Capacitor.getPlatform() === "android";
 }
 
+const aliasKeyName = (userId: string) => `anomychat-android-push-alias-v1:${userId}`;
 const optOutKey = (userId: string) => `anomychat-android-push-off-v1:${userId}`;
 
 /** Remembers that the user turned Android alerts off, so sign-in doesn't turn them back on. */
@@ -82,6 +83,7 @@ export async function enableNativePush(client: MatrixClient, userId: string, app
   }
   const previousPushKey = localStorage.getItem(keyName(userId));
   localStorage.setItem(keyName(userId), pushKey);
+  localStorage.setItem(aliasKeyName(userId), token);
   if (previousPushKey && previousPushKey !== pushKey) {
     await client.removePusher(previousPushKey, appId).catch(() => {});
     await fetch(endpoint(client, `/_push/v1/subscriptions/${encodeURIComponent(previousPushKey)}`), { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
@@ -96,6 +98,7 @@ export async function disableNativePush(client: MatrixClient, userId: string): P
   const response = await fetch(endpoint(client, `/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`), { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } });
   if (!response.ok && response.status !== 404) throw new Error("Could not remove Android push subscription.");
   localStorage.removeItem(keyName(userId));
+  localStorage.removeItem(aliasKeyName(userId));
 }
 
 export async function sendNativePushTest(client: MatrixClient, userId: string): Promise<void> {
@@ -105,11 +108,25 @@ export async function sendNativePushTest(client: MatrixClient, userId: string): 
   await pushJson(await fetch(endpoint(client, "/_push/v1/test"), { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ pushKey }) }));
 }
 
-/** Calls back with the room of an Android alert the user tapped. */
-export function onNativeAlertOpened(open: (roomId: string) => void): void {
+/** Finds the room behind an alert's alias, made by the gateway from this device's token. */
+export async function roomForAlias(userId: string, roomIds: string[], alias: string): Promise<string | null> {
+  const token = localStorage.getItem(aliasKeyName(userId));
+  if (!token) return null;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  for (const roomId of roomIds) {
+    const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(roomId)));
+    const value = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22);
+    if (value === alias) return roomId;
+  }
+  return null;
+}
+
+/** Calls back with the room alias of an Android alert the user tapped. */
+export function onNativeAlertOpened(open: (alias: string) => void): void {
   if (!nativePushAvailable()) return;
   void PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
-    const roomId = (action.notification.data as { roomId?: unknown } | undefined)?.roomId;
-    if (typeof roomId === "string" && roomId.startsWith("!")) open(roomId);
+    const alias = (action.notification.data as { room?: unknown } | undefined)?.room;
+    if (typeof alias === "string" && /^[A-Za-z0-9_-]{22}$/.test(alias)) open(alias);
   });
 }

@@ -11,16 +11,16 @@ test("Android push includes only generic notification text", () => {
   assert.equal(message.android.notification.channel_id, "messages");
 });
 
-test("Android push carries only the opaque room id, grouped per room", () => {
-  const message = fcmPayload("device-token", "message", "!abc:example.com");
-  assert.deepEqual(message.data, { roomId: "!abc:example.com" });
-  assert.equal(message.android.notification.tag, "message:!abc:example.com");
+test("Android push carries only the room alias, grouped per room", () => {
+  const message = fcmPayload("device-token", "message", "alias");
+  assert.deepEqual(message.data, { room: "alias" });
+  assert.equal(message.android.notification.tag, "message:alias");
 });
 
 test("call alerts ring on their own channel and expire", () => {
-  const message = fcmPayload("device-token", "call", "!abc:example.com");
+  const message = fcmPayload("device-token", "call", "alias");
   assert.equal(message.notification.title, "Incoming call");
   assert.equal(message.android.notification.channel_id, "calls");
-  assert.equal(message.android.notification.tag, "call:!abc:example.com");
+  assert.equal(message.android.notification.tag, "call:alias");
   assert.equal(message.android.ttl, "45s");
 });

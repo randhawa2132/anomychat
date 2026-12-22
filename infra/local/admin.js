@@ -30,6 +30,7 @@ async function api(path, method = "GET", body) {
   // A proxy error page is not JSON, so do not let the parse failure surface instead
   // of the status.
   const data = await response.json().catch(() => null);
+  if (response.status === 401 && ownUserId) location.replace("/");
   if (!response.ok) throw new Error(data?.error || `Request failed (${response.status}).`);
   if (!data) throw new Error("The admin service returned an unexpected response.");
   return data;
@@ -376,12 +377,8 @@ $("reset-palette").addEventListener("click", () => {
 $("refresh").addEventListener("click", () => refresh().then(() => notice("Updated.")).catch((error) => notice(error.message, true)));
 $("logout").addEventListener("click", async () => {
   await api("/api/logout", "POST", {}).catch(() => {});
-  ownUserId = "";
-  users = [];
-  rooms = [];
-  $("dashboard").hidden = true;
-  $("login").hidden = false;
-  notice("Signed out.");
+  // Clears every name, room and log entry from the page.
+  location.replace("/");
 });
 $("user-search").addEventListener("input", renderUsers);
 $("room-search").addEventListener("input", renderRooms);

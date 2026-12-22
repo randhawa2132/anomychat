@@ -71,16 +71,23 @@ max_upload_size: 110M
 # Synapse blocks private addresses for push unless they are allowed here.
 ip_range_allowlist:
   - "$edge_subnet"
+# Strict per address, looser per account: otherwise anyone could lock a member out.
 rc_login:
   address:
-    per_second: 0.2
+    per_second: 0.1
     burst_count: 10
   account:
-    per_second: 0.2
-    burst_count: 10
+    per_second: 1
+    burst_count: 60
   failed_attempts:
-    per_second: 0.05
-    burst_count: 5
+    per_second: 1
+    burst_count: 60
+# Most one account can upload, so nobody can fill the disk alone.
+media_upload_limits:
+  - time_period: 1h
+    max_size: 1G
+  - time_period: 1d
+    max_size: 3G
 listeners:
   - port: 8008
     tls: false

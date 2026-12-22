@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import webpush from "web-push";
-import { trimSubscriptions } from "./subscriptions.mjs";
+import { cleanSubscription, createLimiter, trimSubscriptions, validEventId } from "./subscriptions.mjs";
 import { createFcm } from "./fcm.mjs";
 
 const dataDir = process.env.PUSH_DATA_DIR || "/data";
@@ -42,7 +42,7 @@ const sendFcm = await createFcm(process.env.FCM_SERVICE_ACCOUNT_PATH || `${dataD
 const subscriptions = await readJson(statePath, {});
 let saving = Promise.resolve();
 function save() {
-  saving = saving.then(async () => {
+  saving = saving.catch(() => {}).then(async () => {
     const tmp = `${statePath}.${randomBytes(6).toString("hex")}.tmp`;
     await writeFile(tmp, JSON.stringify(subscriptions), { mode: 0o600 });
     await rename(tmp, statePath);
@@ -70,14 +70,6 @@ async function userId(request) {
   if (!result.ok) return null;
   return (await result.json()).user_id || null;
 }
-function validSubscription(value) {
-  try {
-    const url = new URL(value?.endpoint);
-    const host = url.hostname.toLowerCase();
-    const provider = host === "fcm.googleapis.com" || (host === "jmt17.google.com" && url.pathname.startsWith("/fcm/send/")) || host === "updates.push.services.mozilla.com" || host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com") || host.endsWith(".wns.windows.com");
-    return provider && url.protocol === "https:" && !url.username && !url.password && (!url.port || url.port === "443") && value.endpoint.length <= 2048 && typeof value.keys?.p256dh === "string" && typeof value.keys?.auth === "string" && value.keys.p256dh.length <= 256 && value.keys.auth.length <= 256;
-  } catch { return false; }
-}
 function equalSecret(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
   const left = Buffer.from(a);
@@ -90,6 +82,16 @@ function validFcmToken(value) {
 // The second entry is the pre-rename app id, still present on older pushers.
 const appIds = ["org.anomychat.web", "com.sales_messenger.web"];
 const recentEvents = new Map();
+const maxRecentEvents = 20000;
+const registrations = createLimiter(30, 10 * 60 * 1000);
+const alerts = createLimiter(60, 60 * 1000);
+/** Per-device room alias, so Google never sees room IDs or who shares a room. */
+function roomAlias(item, roomId) {
+  return createHmac("sha256", item.token).update(roomId).digest("base64url").slice(0, 22);
+}
+function deadDevice(error) {
+  return error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered";
+}
 const recentRings = new Map();
 const maxRingMembers = 6;
 function validRoomId(value) {
@@ -108,6 +110,7 @@ const server = createServer(async (request, response) => {
       const owner = await userId(request);
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       if (!sendFcm) return json(response, 503, { error: "Android alerts need a Firebase service account on this server" });
+      if (!registrations(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
       const { registrationToken } = await body(request);
       if (!validFcmToken(registrationToken)) return json(response, 400, { error: "Invalid Android registration token" });
       const existing = Object.entries(subscriptions).find(([, item]) => item.owner === owner && item.kind === "fcm" && item.registrationToken === registrationToken);
@@ -123,11 +126,9 @@ const server = createServer(async (request, response) => {
       const owner = await userId(request);
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       if (request.method === "POST" && path === "/_push/v1/subscriptions") {
-        const { subscription } = await body(request);
-        if (!validSubscription(subscription)) {
-          let host = "invalid URL";
-          try { host = new URL(subscription?.endpoint).hostname; } catch { /* Do not log the endpoint. */ }
-          console.warn("Rejected browser push subscription from host:", host);
+        if (!registrations(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
+        const subscription = cleanSubscription((await body(request)).subscription);
+        if (!subscription) {
           return json(response, 400, { error: "This browser's push provider is unsupported. Use Chrome or Edge on Android, or an installed iPhone Home Screen app." });
         }
         const existing = Object.entries(subscriptions).find(([, item]) => item.owner === owner && item.subscription?.endpoint === subscription.endpoint);
@@ -159,7 +160,7 @@ const server = createServer(async (request, response) => {
       for (const key of recentTests.keys()) if (!subscriptions[key]) recentTests.delete(key);
       try {
         if (item.kind === "fcm") await sendFcm(item.registrationToken, "test");
-        else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "Test alert", body: "Background alerts are ready on this device.", url: "/" }), { TTL: 60, urgency: "normal" });
+        else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "Test alert", body: "Background alerts are ready on this device.", url: "/" }), { TTL: 60, urgency: "normal", timeout: 10000 });
         return json(response, 200, { accepted: true });
       } catch (error) {
         console.warn("Test push failed with provider status:", error.statusCode || "network error");
@@ -181,8 +182,8 @@ const server = createServer(async (request, response) => {
       recentRings.set(`caller ${caller}`, now);
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner));
       const results = await Promise.allSettled(targets.map(async (item) => {
-        if (item.kind === "fcm") await sendFcm(item.registrationToken, "call", roomId);
-        else await webpush.sendNotification(item.subscription, JSON.stringify({ kind: "call", title: "Incoming call", body: "Tap to open the app and answer.", roomId }), { TTL: 45, urgency: "high" });
+        if (item.kind === "fcm") await sendFcm(item.registrationToken, "call", roomAlias(item, roomId));
+        else await webpush.sendNotification(item.subscription, JSON.stringify({ kind: "call", title: "Incoming call", body: "Tap to open the app and answer.", roomId }), { TTL: 45, urgency: "high", timeout: 10000 });
         recentRings.set(`${item.owner} ${roomId}`, now);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
@@ -192,10 +193,14 @@ const server = createServer(async (request, response) => {
     if (request.method === "POST" && path === "/_matrix/push/v1/notify") {
       const notification = (await body(request)).notification;
       if (!notification || !Array.isArray(notification.devices) || notification.devices.length > 100) return json(response, 400, { error: "Invalid Matrix push request" });
+      if (notification.event_id && !validEventId(notification.event_id)) return json(response, 400, { error: "Invalid Matrix push request" });
       const rejected = [];
+      const seen = new Set();
       let transientFailure = false;
       for (const device of notification.devices) {
-        const item = subscriptions[device.pushkey];
+        if (typeof device?.pushkey !== "string" || seen.has(device.pushkey)) continue;
+        seen.add(device.pushkey);
+        const item = Object.hasOwn(subscriptions, device.pushkey) ? subscriptions[device.pushkey] : null;
         if (!item || (item.kind === "fcm" ? device.app_id !== "org.anomychat.android" : !appIds.includes(device.app_id)) || !equalSecret(device.data?.gateway_token, item.token)) { rejected.push(device.pushkey); continue; }
         if (!notification.event_id) continue;
         // Room IDs are opaque; content never reaches the gateway.
@@ -204,14 +209,17 @@ const server = createServer(async (request, response) => {
         if (recentEvents.has(duplicateKey)) continue;
         // Call setup events follow a ring at once; don't alert for each of them.
         if (roomId && Date.now() - (recentRings.get(`${item.owner} ${roomId}`) || 0) < 8000) continue;
+        if (!alerts(device.pushkey)) continue;
+        // Recorded first, so parallel copies of one request send one alert.
+        recentEvents.set(duplicateKey, Date.now());
+        if (recentEvents.size > maxRecentEvents) recentEvents.delete(recentEvents.keys().next().value);
         try {
-          if (item.kind === "fcm") await sendFcm(item.registrationToken, "message", roomId);
+          if (item.kind === "fcm") await sendFcm(item.registrationToken, "message", roomId && roomAlias(item, roomId));
           // High urgency: delivered at once even in battery saver.
-          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New message", body: "Open the app to read it.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high" });
-          recentEvents.set(duplicateKey, Date.now());
+          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New message", body: "Open the app to read it.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high", timeout: 10000 });
         } catch (error) {
-          if (error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered") { delete subscriptions[device.pushkey]; rejected.push(device.pushkey); await save(); }
-          else { transientFailure = true; console.warn("Event push failed with provider status:", error.statusCode || "network error"); }
+          if (deadDevice(error)) { delete subscriptions[device.pushkey]; rejected.push(device.pushkey); await save(); }
+          else { recentEvents.delete(duplicateKey); transientFailure = true; console.warn("Event push failed with provider status:", error.statusCode || "network error"); }
         }
       }
       for (const [key, timestamp] of recentEvents) if (timestamp < Date.now() - 3600000) recentEvents.delete(key);

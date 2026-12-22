@@ -5,21 +5,51 @@ import { key, localName, storageKey } from "./events.ts";
 
 export const roomMetaType = key("room_meta");
 const roomMetaName = "room_meta";
+const maxEntries = 1000;
+const maxClockSkewMs = 60 * 60 * 1000;
 
-type RoomMeta = { name?: string; topic?: string; ts: number };
-type PersonName = { name: string; ts: number };
-type Cache = { rooms: Record<string, RoomMeta>; people: Record<string, PersonName> };
+type Named = { value: string; ts: number };
+type RoomMeta = { name?: Named; topic?: Named };
+type Cache = { rooms: Record<string, RoomMeta>; people: Record<string, Named> };
 
 let owner: string | null = null;
 let cache: Cache = { rooms: {}, people: {} };
-const cacheKey = (userId: string) => `${storageKey("private-meta-v1")}:${userId}`;
+const cacheKey = (userId: string) => `${storageKey("private-meta-v2")}:${userId}`;
+const oldCacheKey = (userId: string) => `${storageKey("private-meta-v1")}:${userId}`;
+const migratedKey = (userId: string) => `${storageKey("private-meta-migrated-v1")}:${userId}`;
+
+const text = (value: unknown, max: number): string | undefined =>
+  typeof value === "string" && value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value.replace(/\u200d/g, "")) ? value.trim().slice(0, max) : undefined;
+
+function named(value: unknown, ts: unknown, max: number): Named | undefined {
+  const clean = text(value, max);
+  return clean ? { value: clean, ts: Math.min(Number(ts) || 0, Date.now()) } : undefined;
+}
+
+/** Reads the first cache format: plain strings with one shared timestamp. */
+function readOldCache(raw: string | null): Cache {
+  const result: Cache = { rooms: {}, people: {} };
+  const old = JSON.parse(raw || "null") as { rooms?: Record<string, { name?: unknown; topic?: unknown; ts?: unknown }>; people?: Record<string, { name?: unknown; ts?: unknown }> } | null;
+  for (const [id, item] of Object.entries(old?.rooms || {})) result.rooms[id] = { name: named(item?.name, item?.ts, 120), topic: named(item?.topic, item?.ts, 300) };
+  for (const [id, item] of Object.entries(old?.people || {})) {
+    const name = named(item?.name, item?.ts, 80);
+    if (name) result.people[id] = name;
+  }
+  return result;
+}
 
 export function loadPrivateMeta(userId: string): void {
   owner = userId;
+  cache = { rooms: {}, people: {} };
   try {
-    const parsed = JSON.parse(localStorage.getItem(cacheKey(userId)) || "null") as Cache | null;
-    cache = parsed && typeof parsed === "object" && parsed.rooms && parsed.people ? parsed : { rooms: {}, people: {} };
-  } catch { cache = { rooms: {}, people: {} }; }
+    const saved = JSON.parse(localStorage.getItem(cacheKey(userId)) || "null") as Cache | null;
+    if (saved?.rooms && saved.people) cache = saved;
+    else {
+      cache = readOldCache(localStorage.getItem(oldCacheKey(userId)));
+      save();
+      localStorage.removeItem(oldCacheKey(userId));
+    }
+  } catch { /* An unreadable cache is rebuilt from the rooms. */ }
 }
 
 export function clearPrivateMeta(): void {
@@ -27,49 +57,57 @@ export function clearPrivateMeta(): void {
   cache = { rooms: {}, people: {} };
 }
 
-function save(): void {
-  if (owner) localStorage.setItem(cacheKey(owner), JSON.stringify(cache));
+function trim(entries: Record<string, unknown>, time: (id: string) => number): void {
+  const ids = Object.keys(entries);
+  if (ids.length <= maxEntries) return;
+  for (const id of ids.sort((a, b) => time(a) - time(b)).slice(0, ids.length - maxEntries)) delete entries[id];
 }
 
-const text = (value: unknown, max: number): string | undefined =>
-  typeof value === "string" && value.trim() && !/[\r\n]/.test(value) ? value.trim().slice(0, max) : undefined;
+function save(): void {
+  if (!owner) return;
+  trim(cache.people, (id) => cache.people[id].ts);
+  trim(cache.rooms, (id) => Math.max(cache.rooms[id].name?.ts ?? 0, cache.rooms[id].topic?.ts ?? 0));
+  try { localStorage.setItem(cacheKey(owner), JSON.stringify(cache)); }
+  catch { /* Storage is full: the names still work until the app closes. */ }
+}
 
 /** Takes the details out of a decrypted room_meta event. Returns true when something changed. */
-export function absorbPrivateMeta(event: MatrixEvent): boolean {
-  if (localName(event.getType()) !== roomMetaName || event.isDecryptionFailure() || event.isRedacted()) return false;
+export function absorbPrivateMeta(event: MatrixEvent, room: Room | null | undefined): boolean {
+  if (localName(event.getType()) !== roomMetaName || !event.isEncrypted() || event.isDecryptionFailure() || event.isRedacted()) return false;
   const roomId = event.getRoomId();
+  const sender = event.getSender();
   const ts = event.getTs();
-  if (!roomId) return false;
-  const content = event.getContent() as { name?: unknown; topic?: unknown; members?: unknown };
+  // A date far in the future would win over every later change.
+  if (!roomId || !sender || room?.roomId !== roomId || ts > Date.now() + maxClockSkewMs) return false;
+  const content = event.getOriginalContent() as { name?: unknown; topic?: unknown; members?: Record<string, unknown> };
   let changed = false;
-  const current = cache.rooms[roomId];
-  if (!current || current.ts < ts) {
-    cache.rooms[roomId] = { name: text(content.name, 120), topic: text(content.topic, 300), ts };
+  for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
+    const value = text(content[field], max);
+    if (!value || (cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts || !room.currentState.maySendStateEvent(stateType, sender)) continue;
+    cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts } };
     changed = true;
   }
-  if (content.members && typeof content.members === "object") {
-    for (const [userId, value] of Object.entries(content.members as Record<string, unknown>)) {
-      const name = text(value, 80);
-      if (!name || !userId.startsWith("@")) continue;
-      // Newest wins, but only the person themselves may change a name we already know.
-      const known = cache.people[userId];
-      if (!known || (known.ts < ts && event.getSender() === userId)) { cache.people[userId] = { name, ts }; changed = true; }
-    }
+  // People can only name themselves.
+  const members = content.members;
+  const ownName = members && typeof members === "object" && Object.hasOwn(members, sender) ? text(members[sender], 80) : undefined;
+  if (ownName && (cache.people[sender]?.ts ?? -1) < ts) {
+    cache.people[sender] = { value: ownName, ts };
+    changed = true;
   }
   if (changed) save();
   return changed;
 }
 
 export function privateRoomName(roomId: string): string | undefined {
-  return cache.rooms[roomId]?.name;
+  return cache.rooms[roomId]?.name?.value;
 }
 
 export function privateTopic(roomId: string): string | undefined {
-  return cache.rooms[roomId]?.topic;
+  return cache.rooms[roomId]?.topic?.value;
 }
 
 export function privatePersonName(userId: string): string | undefined {
-  return cache.people[userId]?.name;
+  return cache.people[userId]?.value;
 }
 
 /** Encrypted name, else plaintext name, else the other person's name in a 1:1 chat. */
@@ -83,77 +121,84 @@ export function roomTitle(room: Room, ownId: string | undefined): string {
   return room.name;
 }
 
-function knownMemberNames(room: Room): Record<string, string> {
-  const names: Record<string, string> = {};
-  for (const member of room.getJoinedMembers()) {
-    const name = privatePersonName(member.userId);
-    if (name) names[member.userId] = name;
+/** Waits until this client knows a new room is encrypted, so nothing is sent readable. */
+export async function waitForEncryptedRoom(client: MatrixClient, roomId: string, timeoutMs = 15_000): Promise<Room> {
+  for (const end = Date.now() + timeoutMs; Date.now() < end;) {
+    const room = client.getRoom(roomId);
+    if (room?.hasEncryptionStateEvent()) return room;
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  return names;
+  throw new Error("The new room is not ready yet.");
 }
 
-/** Sends the room's details encrypted; anything left out keeps its current value. */
-export async function sendRoomMeta(client: MatrixClient, room: Room, update: { name?: string; topic?: string; ownName?: string } = {}): Promise<void> {
+/** Sends the room's details and this account's own name, encrypted. */
+export async function sendRoomMeta(client: MatrixClient, room: Room, update: { name?: string; topic?: string } = {}): Promise<void> {
+  if (!room.hasEncryptionStateEvent()) throw new Error("This room is not encrypted.");
   const ownId = client.getUserId();
-  const members = knownMemberNames(room);
-  const ownName = update.ownName ?? (ownId ? privatePersonName(ownId) : undefined);
-  if (ownId && ownName) members[ownId] = ownName;
-  const name = update.name ?? privateRoomName(room.roomId);
-  const topic = update.topic ?? privateTopic(room.roomId);
-  await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members } as never);
+  if (!ownId) return;
+  const may = (type: string) => room.currentState.maySendStateEvent(type, ownId);
+  const name = may("m.room.name") ? update.name ?? privateRoomName(room.roomId) : undefined;
+  const topic = may("m.room.topic") ? update.topic ?? privateTopic(room.roomId) : undefined;
+  const ownName = privatePersonName(ownId);
+  if (!name && !topic && !ownName) return;
+  await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
 }
 
 /** Announces this account's display name, encrypted, in every joined encrypted room. */
 export async function sendOwnName(client: MatrixClient, name: string): Promise<void> {
   const ownId = client.getUserId();
-  if (!ownId) return;
-  cache.people[ownId] = { name, ts: Date.now() };
+  const value = text(name, 80);
+  if (!ownId || !value) return;
+  cache.people[ownId] = { value, ts: Date.now() };
   save();
   for (const room of client.getRooms()) {
-    if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) continue;
-    await sendRoomMeta(client, room, { ownName: name }).catch(() => {});
+    if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent() || !room.maySendMessage()) continue;
+    await sendRoomMeta(client, room).catch(() => {});
   }
 }
 
-/** One-time move of plaintext room names, topics and own display name to encrypted ones. */
+/** New sign-ins never migrate: by then a readable name could be the server's own. */
+export function skipMetaMigration(userId: string): void {
+  localStorage.setItem(migratedKey(userId), "1");
+}
+
+/** One-time move of readable room names, topics and own display name to encrypted ones. */
 export async function migratePlaintextMeta(client: MatrixClient): Promise<void> {
   const ownId = client.getUserId();
-  if (!ownId) return;
-  for (const room of client.getRooms()) {
-    if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) continue;
-    const plainName = room.currentState.getStateEvents("m.room.name", "")?.getContent()?.name;
-    const plainTopic = room.currentState.getStateEvents("m.room.topic", "")?.getContent()?.topic;
-    const hasName = typeof plainName === "string" && plainName.trim() !== "";
-    const hasTopic = typeof plainTopic === "string" && plainTopic.trim() !== "";
-    if (!hasName && !hasTopic) continue;
-    const state = room.currentState;
-    if ((hasName && !state.maySendStateEvent("m.room.name", ownId)) || (hasTopic && !state.maySendStateEvent("m.room.topic", ownId))) continue;
-    try {
-      await sendRoomMeta(client, room, { name: hasName ? plainName : undefined, topic: hasTopic ? plainTopic : undefined });
-      if (!privateRoomName(room.roomId) && hasName) cache.rooms[room.roomId] = { name: plainName, topic: hasTopic ? plainTopic : undefined, ts: Date.now() };
-      save();
-      if (hasName) await client.setRoomName(room.roomId, "");
-      if (hasTopic) await client.setRoomTopic(room.roomId, "");
-    } catch { /* Tried again on the next start. */ }
-  }
-  const profile = await client.getProfileInfo(ownId).catch(() => null);
-  const plainOwn = profile?.displayname;
-  if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
-    try {
-      await sendOwnName(client, plainOwn);
+  if (!ownId || localStorage.getItem(migratedKey(ownId))) return;
+  try {
+    for (const room of client.getRooms()) {
+      if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) continue;
+      for (const [field, stateType] of [["name", "m.room.name"], ["topic", "m.room.topic"]] as const) {
+        const plain = text(room.currentState.getStateEvents(stateType, "")?.getContent()?.[field], 300);
+        if (!plain || !room.currentState.maySendStateEvent(stateType, ownId)) continue;
+        // An encrypted name always wins over the readable one.
+        if (!cache.rooms[room.roomId]?.[field]) {
+          await sendRoomMeta(client, room, { [field]: plain });
+          cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], [field]: { value: plain, ts: Date.now() } };
+          save();
+        }
+        await client.sendStateEvent(room.roomId, stateType as never, { [field]: "" } as never, "");
+      }
+    }
+    const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
+    if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
+      if (!privatePersonName(ownId)) await sendOwnName(client, plainOwn);
       await client.setDisplayName("");
-    } catch { /* Tried again on the next start. */ }
-  }
+    }
+    skipMetaMigration(ownId);
+  } catch { /* Tried again on the next start. */ }
 }
 
-/** Newcomers can't read old messages, so one member (highest power, then lowest ID) re-sends the details. */
+const welcomes = new Set<string>();
+/** Newcomers can't read old messages, so members send their own name again; those allowed to also send the room's. */
 export function welcomeNewMember(client: MatrixClient, room: Room, joinedUserId: string): void {
   const ownId = client.getUserId();
-  if (!ownId || joinedUserId === ownId || !room.hasEncryptionStateEvent()) return;
-  const candidates = room.getJoinedMembers().filter((member) => member.userId !== joinedUserId)
-    .sort((a, b) => b.powerLevel - a.powerLevel || a.userId.localeCompare(b.userId));
-  if (candidates[0]?.userId !== ownId) return;
-  if (!privateRoomName(room.roomId) && !privateTopic(room.roomId) && Object.keys(knownMemberNames(room)).length === 0) return;
-  // Wait for the newcomer's device keys.
-  setTimeout(() => void sendRoomMeta(client, room).catch(() => {}), 4000);
+  if (!ownId || joinedUserId === ownId || welcomes.has(room.roomId) || !room.hasEncryptionStateEvent() || !room.maySendMessage()) return;
+  welcomes.add(room.roomId);
+  // Waits for the newcomer's device keys, spread out so members don't all send at once.
+  setTimeout(() => {
+    welcomes.delete(room.roomId);
+    void sendRoomMeta(client, room).catch(() => {});
+  }, 4000 + Math.random() * 10_000);
 }
