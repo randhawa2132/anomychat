@@ -15,13 +15,14 @@ const synapse = createServer((request, response) => {
   response.end(JSON.stringify(members ? { joined: { "@alice:example.com": {}, "@bob:example.com": {} } } : { user_id: user }));
 });
 await new Promise((resolve) => synapse.listen(0, "127.0.0.1", resolve));
+process.env.PUSH_PORT = "39417";
 process.env.SYNAPSE_URL = `http://127.0.0.1:${synapse.address().port}`;
 process.env.PUSH_DATA_DIR = await mkdtemp(join(tmpdir(), "push-"));
 process.env.PUBLIC_PUSH_GATEWAY_URL = "https://example.com/_matrix/push/v1/notify";
 await import("./server.mjs");
 after(() => setTimeout(() => process.exit(), 50));
 
-const ring = (token, roomId, state) => fetch("http://127.0.0.1:3000/_push/v1/ring", {
+const ring = (token, roomId, state) => fetch("http://127.0.0.1:39417/_push/v1/ring", {
   method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: JSON.stringify({ roomId, state }),
 }).then((response) => response.status);
 
@@ -40,7 +41,7 @@ test("only the caller of a live ring can report it missed", async () => {
 });
 
 test("the mobile app may call the gateway, other websites may not", async () => {
-  const preflight = (origin) => fetch("http://127.0.0.1:3000/_push/v1/native-subscriptions", { method: "OPTIONS", headers: { Origin: origin } });
+  const preflight = (origin) => fetch("http://127.0.0.1:39417/_push/v1/native-subscriptions", { method: "OPTIONS", headers: { Origin: origin } });
   assert.equal((await preflight("https://localhost")).headers.get("access-control-allow-origin"), "https://localhost");
   assert.equal((await preflight("https://evil.example")).headers.get("access-control-allow-origin"), null);
 });

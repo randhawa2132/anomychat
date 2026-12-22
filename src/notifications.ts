@@ -79,7 +79,8 @@ export async function enableWebPush(client: MatrixClient, userId: string, appNam
   try {
     await client.setPusher({ app_id: appId, app_display_name: appName, device_display_name: navigator.userAgent.slice(0, 80), kind: "http", lang: navigator.language || "en", pushkey: pushKey, append: true, data: { format: "event_id_only", url: gatewayUrl, gateway_token: token } } as Parameters<MatrixClient["setPusher"]>[0]);
   } catch (error) {
-    await fetch(`/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
+    // A registration that already worked is kept.
+    if (pushKey !== localStorage.getItem(keyName(userId))) await fetch(`/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
     throw error;
   }
   const previous = localStorage.getItem(keyName(userId));

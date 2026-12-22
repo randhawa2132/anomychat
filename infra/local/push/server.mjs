@@ -276,4 +276,5 @@ const server = createServer(async (request, response) => {
     json(response, error.status === 413 ? 413 : error instanceof SyntaxError ? 400 : 500, { error: error.status === 413 ? "Request too large" : "Push request failed" });
   }
 });
-server.listen(3000, "0.0.0.0", () => console.log("Push gateway listening on port 3000"));
+const port = Number(process.env.PUSH_PORT) || 3000;
+server.listen(port, "0.0.0.0", () => console.log(`Push gateway listening on port ${port}`));

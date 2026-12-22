@@ -17,6 +17,8 @@ export function cleanSubscription(value) {
     if (url.href !== endpoint || endpoint.length > 2048 || url.protocol !== "https:" || url.username || url.password || url.port || !/^[a-z0-9.-]+$/.test(url.hostname)) return null;
     if (!pushHosts.includes(url.hostname) && !pushDomains.some((domain) => url.hostname.endsWith(domain))) return null;
     if (![keys.p256dh, keys.auth].every((key) => typeof key === "string" && /^[A-Za-z0-9_=-]{16,256}$/.test(key))) return null;
+    // The sizes web-push insists on.
+    if (Buffer.from(keys.p256dh, "base64url").length !== 65 || Buffer.from(keys.auth, "base64url").length < 16) return null;
     return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } };
   } catch { return null; }
 }

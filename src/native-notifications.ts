@@ -78,7 +78,8 @@ export async function enableNativePush(client: MatrixClient, userId: string, app
   try {
     await client.setPusher({ app_id: appId, app_display_name: appName, device_display_name: "Android", kind: "http", lang: navigator.language || "en", pushkey: pushKey, append: true, data: { format: "event_id_only", url: gatewayUrl, gateway_token: token } } as Parameters<MatrixClient["setPusher"]>[0]);
   } catch (error) {
-    await fetch(endpoint(client, `/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`), { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
+    // A registration that already worked is kept.
+    if (pushKey !== localStorage.getItem(keyName(userId))) await fetch(endpoint(client, `/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`), { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
     throw error;
   }
   const previousPushKey = localStorage.getItem(keyName(userId));

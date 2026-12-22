@@ -79,4 +79,14 @@ docker compose up -d --build
 docker compose ps
 ```
 
+No Node.js on the server? Replace the two `npm` lines with the Docker command from [step 6 of the setup guide](GETTING_STARTED.md#6-install-anomychat).
+
+**Installed before `EDGE_SUBNET` existed?** If `infra/server/.env` has no `EDGE_SUBNET` line, add one before updating, using the address range your network already has:
+
+```sh
+docker network inspect sales-messenger-server_edge --format '{{(index .IPAM.Config 0).Subnet}}'
+```
+
+Without it, Docker may refuse to start because two networks overlap, or alerts may stop.
+
 `deploy-web.sh` preserves the server's saved branding files. `setup.sh` is **not** run again. Verify the web app, admin portal, messages, and calls after each update. Keep a matching backup before schema or major dependency upgrades.

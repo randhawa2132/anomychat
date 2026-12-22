@@ -48,7 +48,7 @@ npm run dev
 
 The local web client opens at `http://127.0.0.1:5173/`. Follow [local development setup](infra/local/README.md) for an isolated Synapse test server. Build the native projects with `npm run mobile:sync`. Never commit `.env`, local databases, server `data/`, signing keys, or test passwords; `.gitignore` excludes them. Copy secrets through a separate secure backup when moving machines.
 
-Run `npm test` for the test suite.
+Run `npm ci`, then `npm ci --prefix infra/local/push`, then `npm test` for the test suite.
 
 ## Current limits
 

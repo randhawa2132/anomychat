@@ -164,7 +164,10 @@ async function toggleReaction(room: Room, eventId: string, key: string, mine: Ma
   if (!target) return;
   try {
     if (mine?.getId()) await target.redactEvent(room.roomId, mine.getId()!);
-    else await target.sendEvent(room.roomId, reactionType as never, { event_id: eventId, key } as never);
+    else {
+      await requireKnownIdentities(target, room);
+      await target.sendEvent(room.roomId, reactionType as never, { event_id: eventId, key } as never);
+    }
   } catch (error) { setStatus(`Reaction failed: ${errorMessage(error)}`); }
 }
 let roomSearch = "";
@@ -307,11 +310,13 @@ async function logCapture(kind: CaptureKind): Promise<void> {
   const target = client;
   const sender = currentSession?.userId;
   const roomId = activeSection === "chats" ? activeRoomId : null;
-  if (!roomId || !sender || !target?.getRoom(roomId)?.hasEncryptionStateEvent()) return;
+  const room = roomId ? target?.getRoom(roomId) : null;
+  if (!roomId || !sender || !target || !room?.hasEncryptionStateEvent()) return;
   const now = Date.now();
   if (now - lastScreenshotSignal < 2000) return;
   lastScreenshotSignal = now;
   try {
+    await requireKnownIdentities(target, room);
     await target.sendMessage(roomId, {
       msgtype: sdk.MsgType.Notice,
       body: `${sender} ${captureText(kind)}`,
@@ -2157,6 +2162,7 @@ async function lostRecoveryKey(): Promise<void> {
   catch (error) { setStatus(`Could not check recovery: ${errorMessage(error)}`); return; }
   if (client !== target) return;
   const nothingLost = !loss.identity && !loss.messages;
+  let failed = false;
   const dialog = recoveryDialog(nothingLost ? "Make a new recovery key" : "Lost your recovery key?");
   const form = element("form", "recovery-form");
   const password = element("input");
@@ -2186,12 +2192,15 @@ async function lostRecoveryKey(): Promise<void> {
     const auth = nothingLost ? undefined : passwordAuth(userId, password.value);
     password.value = "";
     try {
+      // Checked again, so a retry after a partial failure keeps what already succeeded.
+      if (failed) loss = await recoveryLoss(target);
       const key = await replaceRecoveryKey(target, loss, auth);
       if (client !== target) return;
       dialog.close();
       setStatus("Your new recovery key is ready. Save it now.");
       showRecoveryKey(key, "This replaces your old recovery key.");
     } catch (error) {
+      failed = true;
       const wrongPassword = (error as { errcode?: string }).errcode === "M_FORBIDDEN";
       feedback.textContent = wrongPassword ? "Wrong password. Nothing was changed." : `Could not finish: ${errorMessage(error)} Try again.`;
       submit.disabled = false;
@@ -2392,7 +2401,8 @@ function forgetLocalUserData(userId: string): void {
   const prefix = storageKey("");
   for (let index = localStorage.length - 1; index >= 0; index--) {
     const key = localStorage.key(index);
-    if (key?.startsWith(prefix) && key.includes(`:${userId}`)) localStorage.removeItem(key);
+    // Turning Android alerts off is a choice for this phone, so it stays.
+    if (key?.startsWith(prefix) && key.includes(`:${userId}`) && !key.includes("android-push-off")) localStorage.removeItem(key);
   }
 }
 
@@ -3131,7 +3141,7 @@ function renderApp(): void {
             const retry = element("button", "message-action", "Retry");
             const discard = element("button", "message-action", "Discard");
             retry.type = discard.type = "button";
-            retry.addEventListener("click", () => { retry.disabled = true; void client?.resendEvent(event, room).catch((error) => { setStatus(`Still not sent: ${errorMessage(error)}`); retry.disabled = false; }); });
+            retry.addEventListener("click", () => { retry.disabled = true; const target = client; if (target) void requireKnownIdentities(target, room).then(() => target.resendEvent(event, room)).catch((error) => { setStatus(`Still not sent: ${errorMessage(error)}`); retry.disabled = false; }); });
             discard.addEventListener("click", () => { client?.cancelPendingEvent(event); renderApp(); });
             meta.append(retry, discard);
           }
@@ -3652,13 +3662,14 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
       if (viewedOnce(eventId)) return;
       markViewedOnce(eventId);
       const target = client;
-      if (target?.getRoom(roomId)?.hasEncryptionStateEvent()) {
-        void target.sendMessage(roomId, {
+      const room = target?.getRoom(roomId);
+      if (target && room?.hasEncryptionStateEvent()) {
+        void requireKnownIdentities(target, room).then(() => target.sendMessage(roomId, {
           msgtype: sdk.MsgType.Notice,
           body: "View-once attachment opened",
           [customKey("view_once_receipt")]: eventId,
           [customKey("view_once_proof")]: mediaProof(media),
-        } as RoomMessageEventContent).catch(() => {});
+        } as RoomMessageEventContent)).catch(() => {});
       }
       renderApp();
     };

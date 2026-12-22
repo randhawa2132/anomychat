@@ -17,6 +17,7 @@ export function groupCallState() {
 }
 
 let current: GroupCall | null = null;
+let joining = false;
 let closeCurrent: (() => void) | null = null;
 
 /** Leaves the call and turns the microphone and camera off, for example at sign-out. */
@@ -68,11 +69,15 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
 }
 
 export async function joinGroupCall(client: MatrixClient, room: Room, video: boolean, title: string, nameOf: (userId: string) => string, status: (text: string) => void): Promise<boolean> {
-  if (current) { status("Finish the current call first."); return false; }
+  if (current || joining) { status("Finish the current call first."); return false; }
   if (room.getJoinedMemberCount() > maxGroupCallSize) { status(`Group calls support up to ${maxGroupCallSize} people.`); return false; }
-  await client.waitUntilRoomReadyForGroupCalls(room.roomId);
-  const call = client.getGroupCallForRoom(room.roomId)
-    ?? await client.createGroupCall(room.roomId, GroupCallType.Video, false, GroupCallIntent.Room);
+  joining = true;
+  let call: GroupCall;
+  try {
+    await client.waitUntilRoomReadyForGroupCalls(room.roomId);
+    call = client.getGroupCallForRoom(room.roomId)
+      ?? await client.createGroupCall(room.roomId, GroupCallType.Video, false, GroupCallIntent.Room);
+  } finally { joining = false; }
   // Your own choice decides about the camera, not the type stored in the room.
   call.type = video ? GroupCallType.Video : GroupCallType.Voice;
   current = call;

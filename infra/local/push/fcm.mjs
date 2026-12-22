@@ -20,11 +20,17 @@ export async function createFcm(path) {
     if (!response.ok) {
       const error = new Error("FCM rejected Android notification");
       error.statusCode = response.status;
-      // The payload is fixed, so 400 means the device token is wrong.
-      if (response.status === 404 || response.status === 400) error.code = "messaging/registration-token-not-registered";
+      const details = (await response.json().catch(() => ({}))).error?.details;
+      if (badToken(response.status, details)) error.code = "messaging/registration-token-not-registered";
       throw error;
     }
   };
+}
+
+/** Whether Firebase says the device token is dead, not just that this one message was refused. */
+export function badToken(status, details) {
+  if (status === 404) return true;
+  return status === 400 && Array.isArray(details) && details.some((detail) => detail?.fieldViolations?.some?.((violation) => violation?.field === "message.token"));
 }
 
 /** The app builds the alert itself, so Google only sees its kind and a per-device room alias. */

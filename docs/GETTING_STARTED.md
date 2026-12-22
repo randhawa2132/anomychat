@@ -165,6 +165,8 @@ At home the second address is the local one, such as `192.168.1.50`. On a VPS wi
 
 ## 10. Lock down the machine
 
+**On a VPS that only has `root`:** create your own account first with `adduser you` and `usermod -aG sudo you`, and use it below. The script turns off `root` sign-in.
+
 1. From your own computer, set up key sign-in: `ssh-keygen -t ed25519`, then `ssh-copy-id you@192.168.1.50`. Open a second terminal and confirm it works **before continuing**, or you may lock yourself out.
 2. For a home server, run this with your own network range. It turns off SSH passwords, allows SSH only from your network, blocks unused ports, and keeps a laptop running with its lid closed:
 

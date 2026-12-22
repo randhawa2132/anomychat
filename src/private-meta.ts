@@ -2,6 +2,7 @@
 // The server only ever sees them inside encrypted events.
 import type { MatrixClient, MatrixEvent, Room } from "matrix-js-sdk";
 import { key, localName, storageKey } from "./events.ts";
+import { requireKnownIdentities } from "./identity.ts";
 
 export const roomMetaType = key("room_meta");
 const roomMetaName = "room_meta";
@@ -46,8 +47,7 @@ export function loadPrivateMeta(userId: string): void {
     if (saved?.rooms && saved.people) cache = saved;
     else {
       cache = readOldCache(localStorage.getItem(oldCacheKey(userId)));
-      save();
-      localStorage.removeItem(oldCacheKey(userId));
+      if (save()) localStorage.removeItem(oldCacheKey(userId));
     }
   } catch { /* An unreadable cache is rebuilt from the rooms. */ }
 }
@@ -63,12 +63,12 @@ function trim(entries: Record<string, unknown>, time: (id: string) => number): v
   for (const id of ids.sort((a, b) => time(a) - time(b)).slice(0, ids.length - maxEntries)) delete entries[id];
 }
 
-function save(): void {
-  if (!owner) return;
+function save(): boolean {
+  if (!owner) return false;
   trim(cache.people, (id) => cache.people[id].ts);
   trim(cache.rooms, (id) => Math.max(cache.rooms[id].name?.ts ?? 0, cache.rooms[id].topic?.ts ?? 0));
-  try { localStorage.setItem(cacheKey(owner), JSON.stringify(cache)); }
-  catch { /* Storage is full: the names still work until the app closes. */ }
+  try { localStorage.setItem(cacheKey(owner), JSON.stringify(cache)); return true; }
+  catch { return false; /* Storage is full: the names still work until the app closes. */ }
 }
 
 /** Takes the details out of a decrypted room_meta event. Returns true when something changed. */
@@ -141,6 +141,7 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   const topic = may("m.room.topic") ? update.topic ?? privateTopic(room.roomId) : undefined;
   const ownName = privatePersonName(ownId);
   if (!name && !topic && !ownName) return;
+  await requireKnownIdentities(client, room);
   await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
 }
 
