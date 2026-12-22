@@ -1,4 +1,6 @@
-# Deploy your own AnomyChat server
+# Deployment reference
+
+New to this? Follow the [setup guide](GETTING_STARTED.md) instead: one command installs everything. This page holds the details for people already comfortable with Linux.
 
 These steps create a **new** Matrix server. Pick the public domain first: it becomes part of every user ID (`@name:chat.example.com`) and cannot be changed in place later. Never copy another installation's database, signing key, `.env`, or `data/` into a new deployment.
 
@@ -60,11 +62,31 @@ docker compose --profile turn up -d turn
 docker compose restart synapse
 ```
 
-For example, the second address may be `10.0.0.224`; it must be the Ubuntu machine's stable LAN address. Forward **TCP and UDP 3478**, plus **UDP 49160–49200**, from the router to that machine. Allow those ports in the host firewall too. The public address must be the router's current public IPv4, and the app domain must resolve to it. `setup-turn.sh` refuses to overwrite an existing TURN secret; it adds short-lived TURN credentials to Synapse and limits relay access to avoid connections to private network addresses. Keep `data/synapse/turn.secret` and `data/turn/turnserver.conf` in your off-device backup. If the public IPv4 or LAN address changes, update `external-ip`, `listening-ip`, and `relay-ip` in `turnserver.conf`, then restart TURN. Test a voice and video call from mobile data to home Wi-Fi in both directions. A connected call without working audio/video is still a failed test. The generic Android APK cannot receive incoming calls after it is fully closed; native background calling needs a separate Android push service.
+For example, the second address may be `192.168.1.50`; it must be the Ubuntu machine's stable LAN address. On a VPS without a private address, enter the public address twice. Forward **TCP and UDP 3478**, plus **UDP 49160–49200**, from the router to that machine. Allow those ports in the host firewall too. The public address must be the router's current public IPv4, and the app domain must resolve to it. `setup-turn.sh` refuses to overwrite an existing TURN secret; it adds short-lived TURN credentials to Synapse and limits relay access to avoid connections to private network addresses. Keep `data/synapse/turn.secret` and `data/turn/turnserver.conf` in your off-device backup. If the public IPv4 or LAN address changes, update `external-ip`, `listening-ip`, and `relay-ip` in `turnserver.conf`, then restart TURN. Test a voice and video call from mobile data to home Wi-Fi in both directions. A connected call without working audio/video is still a failed test. With Firebase configured, a closed Android app shows an "Incoming call" alert with the ringtone; tapping it opens the app to answer. Without Firebase, a closed app does not ring.
 
 Before real use, choose off-device encrypted backup storage and complete a restore rehearsal. See [Operations](OPERATIONS.md). Review [Security](SECURITY.md): the public admin portal does not have built-in MFA. Updates should be tested on a staging server before the live one.
 
 ## Update code without overwriting branding or data
+
+**First, only if `infra/server/.env` has no `EDGE_SUBNET` line** (installed before it existed): find the address range your network already uses.
+
+```sh
+docker network inspect sales-messenger-server_edge --format '{{(index .IPAM.Config 0).Subnet}}'
+```
+
+Put that range in both places before you update:
+
+- `infra/server/.env`: `EDGE_SUBNET=172.18.0.0/16`
+- `infra/server/data/synapse/homeserver.yaml`:
+
+  ```yaml
+  ip_range_whitelist:
+    - "172.18.0.0/16"
+  ```
+
+Without the first, Docker may refuse to start because two networks overlap. Without the second, Synapse cannot reach the alert service, so alerts stop.
+
+Then update:
 
 ```sh
 cd anomychat
@@ -75,6 +97,13 @@ bash infra/server/deploy-web.sh
 cd infra/server
 docker compose up -d --build
 docker compose ps
+```
+
+No Node.js on the server? Replace the two `npm` lines with this, run from the `anomychat` folder:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/app -w /app node:22 \
+  sh -c "npm ci && npm run build"
 ```
 
 `deploy-web.sh` preserves the server's saved branding files. `setup.sh` is **not** run again. Verify the web app, admin portal, messages, and calls after each update. Keep a matching backup before schema or major dependency upgrades.

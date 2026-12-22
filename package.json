@@ -1,7 +1,7 @@
 {
   "name": "anomychat",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.12",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -9,7 +9,8 @@
     "test:media": "node --experimental-strip-types --test tests/media.test.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "admin:local": "node infra/local/admin-server.mjs",
-    "mobile:sync": "npm run build && node scripts/sync-native-branding.mjs && cap sync"
+    "mobile:sync": "npm run build && node scripts/sync-native-branding.mjs && cap sync",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs infra/local/push/*.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
@@ -22,9 +23,13 @@
   "devDependencies": {
     "@capacitor/cli": "^8.5.2",
     "typescript": "5.9.3",
-    "vite": "8.3.0"
+    "vite": "8.4.5"
   },
   "overrides": {
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "plist": "^5.0.1",
+    "tar": "^8.1.12",
+    "glob": "^15.0.9",
+    "minimatch": "^11.0.21"
   }
 }

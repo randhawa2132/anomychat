@@ -8,28 +8,37 @@ export async function createFcm(path) {
   const { project_id: projectId, client_email: email, private_key: key } = serviceAccount;
   if (!/^[a-z][a-z0-9-]{3,63}$/.test(projectId) || typeof email !== "string" || typeof key !== "string") throw new Error("Invalid Firebase service account file");
   const auth = new JWT({ email, key, scopes: ["https://www.googleapis.com/auth/firebase.messaging"] });
-  return async (registrationToken, test = false) => {
+  return async (registrationToken, kind = "message", room, video = false, caller) => {
     const { token } = await auth.getAccessToken();
     if (!token) throw new Error("Firebase service account could not obtain an access token");
     const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ message: fcmPayload(registrationToken, test) }),
+      body: JSON.stringify({ message: fcmPayload(registrationToken, kind, room, video, caller) }),
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) {
       const error = new Error("FCM rejected Android notification");
       error.statusCode = response.status;
-      if (response.status === 404) error.code = "messaging/registration-token-not-registered";
+      const details = (await response.json().catch(() => ({}))).error?.details;
+      if (badToken(response.status, details)) error.code = "messaging/registration-token-not-registered";
       throw error;
     }
   };
 }
 
-export function fcmPayload(registrationToken, test = false) {
+/** Whether Firebase says the device token is dead, not just that this one message was refused. */
+export function badToken(status, details) {
+  if (status === 404) return true;
+  return status === 400 && Array.isArray(details) && details.some((detail) => detail?.fieldViolations?.some?.((violation) => violation?.field === "message.token"));
+}
+
+/** The app builds the alert itself, so Google only sees its kind and per-device codes for the room and caller. */
+export function fcmPayload(registrationToken, kind = "message", room, video = false, caller) {
   return {
     token: registrationToken,
-    notification: { title: test ? "Test alert" : "New activity", body: test ? "Background alerts are ready on this device." : "Open the app to view your encrypted messages." },
-    android: { priority: "high" },
+    // A call alert is useless once the call has stopped ringing.
+    android: { priority: "high", ...(["call", "answered"].includes(kind) ? { ttl: "45s" } : {}) },
+    data: { kind, ...(room ? { room } : {}), ...(video ? { video: "1" } : {}), ...(caller ? { caller } : {}) },
   };
 }

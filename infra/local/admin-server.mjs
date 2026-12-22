@@ -1,9 +1,10 @@
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
+import { isIPv6 } from "node:net";
 import { promisify } from "node:util";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -37,12 +38,32 @@ function savePasswordRequests() {
   // Serialize writes so a request and an admin decision cannot overwrite each other.
   requestWrite = requestWrite.catch(() => {}).then(async () => {
     const tmp = `${requestsPath}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(passwordRequests.slice(-1000)), { mode: 0o600 });
+    await writeFile(tmp, JSON.stringify(passwordRequests), { mode: 0o600 });
     await rename(tmp, requestsPath);
   });
   return requestWrite;
 }
 const requestAttempts = new Map();
+const maxAttemptsPerAddress = 5;
+const maxPendingRequests = 1000;
+const requestWindowMs = 15 * 60 * 1000;
+let recentRequests = [];
+/** Drops handled requests first; a waiting one is never pushed out by a newer one. */
+function trimPasswordRequests() {
+  const pending = passwordRequests.filter((item) => item.state === "pending");
+  const handled = passwordRequests.filter((item) => item.state !== "pending").slice(-200);
+  passwordRequests = [...handled, ...pending];
+  return pending.length;
+}
+/** One home or phone usually owns a whole IPv6 /64. */
+function addressGroup(address) {
+  if (!isIPv6(address) || address.startsWith("::ffff:")) return address;
+  const [head, tail = ""] = address.split("::");
+  const left = head.split(":").filter(Boolean);
+  const right = tail.split(":").filter(Boolean);
+  const groups = address.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return groups.slice(0, 4).join(":");
+}
 const resetInProgress = new Set();
 const passwordRequestResponse = { ok: true, message: "If this is your account, an administrator can review your request. Contact them through a trusted channel to verify your identity." };
 const loginFailures = new Map();
@@ -166,6 +187,19 @@ async function currentSession(request) {
   return session;
 }
 
+const panelDeviceName = "Admin panel";
+/** Signs out this administrator's panel devices left behind by a crash. */
+async function revokeOldPanelDevices(login) {
+  const active = new Set([login.device_id, ...[...sessions.values()].map((session) => session.deviceId)]);
+  const path = `/_synapse/admin/v2/users/${encodeURIComponent(login.user_id)}/devices`;
+  try {
+    const { devices = [] } = await matrix(path, login.access_token);
+    for (const device of devices) {
+      if (device.display_name === panelDeviceName && !active.has(device.device_id)) await matrix(`${path}/${encodeURIComponent(device.device_id)}`, login.access_token, "DELETE");
+    }
+  } catch (error) { console.error("Could not sign out old admin panel devices", error); }
+}
+
 function sameOrigin(request, path) {
   if (!(["POST", "PUT", "PATCH", "DELETE"].includes(request.method))) return;
   // This endpoint has no session cookie or secrets; native apps may call it cross-origin.
@@ -221,18 +255,22 @@ const server = createServer(async (request, response) => {
     if (path === "/_account/password-requests" && request.method === "POST") {
       const body = await requestBody(request);
       if (typeof body.username !== "string" || !/^[a-z0-9._=-]{1,64}$/.test(body.username)) throw new RequestError(400, "Enter a valid username.");
-      const address = clientAddress(request);
+      const address = addressGroup(clientAddress(request));
       const now = Date.now();
-      const attempts = (requestAttempts.get(address) || []).filter((time) => now - time < 15 * 60 * 1000);
-      attempts.push(now);
-      requestAttempts.set(address, attempts);
-      if (requestAttempts.size > 10000) requestAttempts.delete(requestAttempts.keys().next().value);
+      const attempts = (requestAttempts.get(address) || []).filter((time) => now - time < requestWindowMs);
+      const allowed = attempts.length < maxAttemptsPerAddress;
+      if (allowed) {
+        requestAttempts.delete(address);
+        requestAttempts.set(address, [...attempts, now]);
+        if (requestAttempts.size > 10000) requestAttempts.delete(requestAttempts.keys().next().value);
+      }
       const serverName = process.env.ADMIN_MATRIX_SERVER_NAME || (request.headers.host === requestHost ? requestHost : "localhost");
       const userId = `@${body.username}:${serverName}`;
       const alreadyPending = passwordRequests.some((item) => item.userId === userId && item.state === "pending");
-      if (attempts.length <= 5 && !alreadyPending) {
+      recentRequests = recentRequests.filter((time) => now - time < requestWindowMs);
+      if (allowed && !alreadyPending && recentRequests.length < 50 && trimPasswordRequests() < maxPendingRequests) {
+        recentRequests.push(now);
         passwordRequests.push({ id: randomBytes(16).toString("hex"), userId, at: new Date(now).toISOString(), state: "pending" });
-        passwordRequests = passwordRequests.slice(-1000);
         await savePasswordRequests();
       }
       return reply(response, 200, passwordRequestResponse, { "Access-Control-Allow-Origin": "*" });
@@ -267,7 +305,7 @@ const server = createServer(async (request, response) => {
           type: "m.login.password",
           identifier: { type: "m.id.user", user: body.username },
           password: body.password,
-          initial_device_display_name: "Admin panel",
+          initial_device_display_name: panelDeviceName,
         }, address);
       } catch (error) {
         if (error instanceof RequestError && [401, 403].includes(error.status)) recordLoginFailure(address);
@@ -282,8 +320,9 @@ const server = createServer(async (request, response) => {
         throw error;
       }
       loginFailures.delete(address);
+      await revokeOldPanelDevices(login);
       const id = randomBytes(32).toString("base64url");
-      sessions.set(id, { token: login.access_token, userId: login.user_id, lastUsed: Date.now() });
+      sessions.set(id, { token: login.access_token, userId: login.user_id, deviceId: login.device_id, lastUsed: Date.now() });
       return reply(response, 200, { userId: login.user_id }, {
         "Set-Cookie": `anomychat_admin=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800${request.headers.host === publicHost ? "; Secure" : ""}`,
       });
@@ -458,12 +497,16 @@ const server = createServer(async (request, response) => {
           ? { users: { [session.userId]: 100 }, users_default: 0,
             events_default: 50, state_default: 50, invite: 50, kick: 50, ban: 50, redact: 50,
             events: { "m.room.encrypted": 50, "m.room.message": 50 } }
-          // The first invitee becomes the channel's moderator: this account leaves, and
-          // a room whose highest joined level is 50 has nobody able to remove a member.
-          : { users: { [session.userId]: 100, ...Object.fromEntries(invite.map((id) => [id, 50])), [invite[0]]: 100 },
-            users_default: 0, events_default: 0, state_default: 50, invite: 50, kick: 50, ban: 50, redact: 50 },
+          // The first invitee runs the channel, because this account leaves it.
+          : { users: { [session.userId]: 100, [invite[0]]: 100 },
+            users_default: 0, events_default: 0, state_default: 50, invite: 50, kick: 50, ban: 50, redact: 50,
+            // Members can join the room's call; only moderators can end it.
+            events: { "m.room.name": 50, "m.room.power_levels": 100, "m.room.history_visibility": 100, "m.room.canonical_alias": 50,
+              "m.room.avatar": 50, "m.room.tombstone": 100, "m.room.server_acl": 100, "m.room.encryption": 100,
+              "m.room.join_rules": 100, "m.room.guest_access": 100, "org.matrix.msc3401.call": 50, "org.matrix.msc3401.call.member": 0 } },
         initial_state: [
-          { type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } },
+          { type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2", rotation_period_ms: 86400000, rotation_period_msgs: 50 } },
+          { type: "org.matrix.msc3401.call", state_key: randomUUID(), content: { "m.intent": "m.room", "m.type": "m.video", "io.element.ptt": false, dataChannelsEnabled: false } },
           { type: "org.anomychat.room", state_key: "", content: { kind: body.kind, ...(announcement ? {} : { province: body.province }) } },
         ],
       });
@@ -561,6 +604,15 @@ setInterval(() => {
     }
   }
 }, 60000).unref();
+
+// A restart must not leave administrator tokens working.
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.once(signal, async () => {
+    server.close();
+    await Promise.allSettled([...sessions.values()].map((session) => matrix("/_matrix/client/v3/logout", session.token, "POST", {})));
+    process.exit(0);
+  });
+}
 
 server.listen(port, process.env.ADMIN_LISTEN_HOST || "127.0.0.1", () => {
   process.stdout.write(`Admin panel listening on port ${port}.\n`);

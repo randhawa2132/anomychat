@@ -1,20 +1,39 @@
+import "./older-browsers";
 import * as sdk from "matrix-js-sdk";
-import { ClientEvent, EventStatus, MatrixEventEvent, PushRuleActionName, RoomEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
+import { ClientEvent, Direction, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActionName, RoomEvent, RoomMemberEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 // The SDK does not re-export its crypto, WebRTC or message-content types from the
 // package root, so those paths stay deep. matrix-js-sdk is pinned to an exact
 // version in package.json because these are internal paths.
 import { decodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase";
-import { CryptoEvent, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
-import { CallErrorCode, CallState } from "matrix-js-sdk/lib/webrtc/call";
+import { CryptoEvent, OnlySignedDevicesIsolationMode, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
+import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
+import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
+import { callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
+import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
+import { syncFetch, syncNow } from "./wake";
+import { claimTab, useHere } from "./one-tab";
+import { lockState, onAndroid, resetSpeaker, setLock, speakerButton } from "./phone";
+import { preparePhoto } from "./image";
+import { openSavedFile, saveFile, savesWithApp } from "./files";
+import { addMessageGestures, openMessageMenu, type MenuItem } from "./message-menu";
+import { askLater, checkForUpdate, installUpdate, shouldAsk, updatesAvailable } from "./updates";
+import { addCall, callConnected, callsChanged, callTime, canTakeAnotherCall, holdForCall, maxOpenCalls, onCallsChanged, openCalls, otherCall, phoneCallChanged, removeCall, setHold, swapCalls, type LiveCall } from "./calls";
+import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallPeople, groupCallState, groupCallStartedBy, GroupCallEvent, inGroupCall, joinGroupCall, leaveGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
 import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor } from "@capacitor/core";
+import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
+import { changedIdentities, acceptIdentity, requireKnownIdentities } from "./identity";
+import { recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
-import { decryptMedia, encryptMedia, sameOriginMediaUrl, type EncryptedMedia } from "./media";
-import { disableWebPush, enableWebPush, sendWebPushTest, webPushAvailable, webPushEnabled } from "./notifications";
-import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, sendNativePushTest } from "./native-notifications";
+import { linkParts } from "./links";
+import { addPending, dropPending, duePending } from "./expiry";
+import { decryptMedia, encryptMedia, mediaProof, sameOriginMediaUrl, type EncryptedMedia } from "./media";
+import { disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
+import { showNativeCall, clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
+import { absorbPrivateMeta, clearPrivateMeta, loadPrivateMeta, migratePlaintextMeta, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
 import "./style.css";
 
@@ -35,6 +54,7 @@ const notificationsSeenKey = (userId: string) => `${storageKey("notifications-se
 const themeKey = storageKey("theme-v1");
 const viewedOnceKey = (userId: string) => `${storageKey("viewed-v1")}:${userId}`;
 const viewedOnceLimit = 500;
+const reactionType = customKey("reaction");
 const profilePictureAccountData = customKey("profile_picture");
 const pinnedRoomsAccountData = customKey("pinned_rooms");
 const starredMessagesAccountData = customKey("starred_messages");
@@ -55,6 +75,8 @@ document.addEventListener("keydown", primeRingtone, { once: true, capture: true 
 
 let client: MatrixClient | null = null;
 let activeRoomId: string | null = null;
+/** Set by a password sign-in so the recovery prompt opens once, not on every reload. */
+let offerRecoveryAfterLogin = false;
 let activeSection: "chats" | "notifications" | "calls" | "settings" = "chats";
 let currentSession: SavedSession | null = null;
 let brandName = "Messenger";
@@ -72,42 +94,171 @@ let pushFeedbackText = "";
 let sdkRenderQueued = false;
 let sdkRenderPending = false;
 root.addEventListener("focusout", (event) => {
-  if ((event.target as Element).getAttribute("aria-label") !== "Message" || !sdkRenderPending) return;
+  if ((event.target as Element).getAttribute("aria-label") !== "Search messages" || !sdkRenderPending) return;
   requestAnimationFrame(() => {
-    if (!sdkRenderPending || activeSection === "settings" || document.activeElement?.getAttribute("aria-label") === "Message") return;
+    if (!sdkRenderPending || activeSection === "settings" || document.activeElement?.getAttribute("aria-label") === "Search messages") return;
     sdkRenderPending = false;
     renderApp();
   });
 }, true);
+function fillRoomList(roomList: HTMLElement): void {
+  if (!client || !currentSession) return;
+  const scrolled = roomList.scrollTop;
+  roomList.replaceChildren();
+  const rooms = client.getRooms()
+    .filter((room) => room.getMyMembership() === "join" || room.getMyMembership() === "invite")
+    .sort((a, b) => Number(pinnedRoomIds.includes(b.roomId)) - Number(pinnedRoomIds.includes(a.roomId)) || b.getLastActiveTimestamp() - a.getLastActiveTimestamp());
+  for (const room of rooms) {
+    const row = element("button", `room-row${room.roomId === activeRoomId ? " selected" : ""}`);
+    row.type = "button";
+    row.dataset.roomName = roomTitle(room, currentSession.userId).toLocaleLowerCase();
+    row.hidden = !row.dataset.roomName.includes(roomSearch.toLocaleLowerCase());
+    const selfId = currentSession.userId;
+    const peer = room.getJoinedMemberCount() === 2 ? room.getJoinedMembers().find((member) => member.userId !== selfId)?.userId : undefined;
+    row.append(roomAvatar(room, peer));
+    const text = element("span", "room-text");
+    const unread = room.getMyMembership() === "join" ? unreadMessages(room, selfId)?.count ?? 0 : 0;
+    const category = roomType(room) === "province" ? "Province channel" : roomType(room) === "announcements" ? "Announcements" : "Encrypted room";
+    const last = room.getMyMembership() === "join" ? lastMessage(room) : null;
+    text.append(element("strong", "", roomTitle(room, currentSession.userId)), element("small", "", room.getMyMembership() === "invite" ? "Invitation" : last?.text ?? (room.hasEncryptionStateEvent() ? category : "Unencrypted room")));
+    const side = element("span", "room-side");
+    if (last) side.append(element("time", "", shortTime(last.at)));
+    if (unread) { const badge = element("span", "room-badge", String(Math.min(unread, 99))); badge.ariaLabel = `${unread} unread`; side.append(badge); }
+    row.append(text, side);
+    if (pinnedRoomIds.includes(room.roomId)) { const pin = element("span", "room-pin"); pin.append(icon("push-pin-fill")); side.append(pin); }
+    row.addEventListener("click", () => openRoomFromList(room.roomId));
+    roomList.append(row);
+  }
+  if (rooms.length === 0) roomList.append(element("p", "empty-list", "No rooms yet. Create an encrypted room to begin."));
+  roomList.scrollTop = scrolled;
+}
+
+let settingsListTimer: ReturnType<typeof setTimeout> | null = null;
+/** Settings keeps its half-filled forms, so only the room list beside it is updated. */
+function updateBesideSettings(): void {
+  settingsListTimer ??= setTimeout(() => {
+    settingsListTimer = null;
+    const list = root?.querySelector<HTMLElement>(".room-list");
+    if (list && activeSection === "settings") fillRoomList(list);
+  }, 300);
+}
+
 function renderFromSync(): void {
-  if (activeSection === "settings" || sdkRenderQueued) return;
-  if (document.activeElement?.getAttribute("aria-label") === "Message") { sdkRenderPending = true; return; }
+  if (activeSection === "settings") { updateBesideSettings(); return; }
+  if (sdkRenderQueued) return;
+  scheduleAlertNames();
+  // Don't steal focus from the search box mid-word.
+  if (document.activeElement?.getAttribute("aria-label") === "Search messages") { sdkRenderPending = true; return; }
   sdkRenderQueued = true;
-  requestAnimationFrame(() => {
+  // During a call the chat behind it updates once a second, which keeps the video smooth.
+  const next = openCalls().length ? (run: () => void) => setTimeout(run, 1000) : requestAnimationFrame;
+  next(() => {
     sdkRenderQueued = false;
     if (activeSection === "settings") return;
-    if (document.activeElement?.getAttribute("aria-label") === "Message") sdkRenderPending = true;
-    else { sdkRenderPending = false; renderApp(); }
+    sdkRenderPending = false;
+    renderApp();
   });
+}
+let alertNamesTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleAlertNames(): void {
+  if (alertNamesTimer || !nativePushAvailable()) return;
+  alertNamesTimer = setTimeout(() => {
+    alertNamesTimer = null;
+    const userId = currentSession?.userId;
+    if (!client || !userId) return;
+    const rooms = client.getRooms().filter((room) => room.getMyMembership() === "join").map((room) => ({ id: room.roomId, name: roomTitle(room, userId) }));
+    // People too, so a call alert can say who is calling.
+    const people = new Map<string, string>();
+    for (const { id } of rooms) {
+      const room = client.getRoom(id);
+      if (room && room.getJoinedMemberCount() <= maxGroupCallSize) for (const member of room.getJoinedMembers()) if (member.userId !== userId && people.size < 300) people.set(member.userId, senderName(room, member.userId));
+    }
+    void saveAlertNames(userId, [...rooms, ...[...people].map(([id, name]) => ({ id, name }))]).catch(() => {});
+  }, 3000);
 }
 let displayNameDraft: string | null = null;
 let ownDisplayName: string | null = null;
 let statusText = "";
 const draftTextByRoom = new Map<string, string>();
+const replyToByRoom = new Map<string, string>();
+const editingByRoom = new Map<string, string>();
+const searchByRoom = new Map<string, string>();
+let lastTypingSent = 0;
+const typingShareKey = storageKey("share-typing-v1");
+const quickReactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+// Synapse's defaults; an `events` override replaces the whole map, so restate them.
+const defaultRoomEventLevels = { "m.room.name": 50, "m.room.power_levels": 100, "m.room.history_visibility": 100, "m.room.canonical_alias": 50, "m.room.avatar": 50, "m.room.tombstone": 100, "m.room.server_acl": 100, "m.room.encryption": 100 };
+
+/** Text with http(s) links made clickable; everything else stays plain text. */
+function linkedText(text: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  for (const part of linkParts(text)) {
+    if (typeof part === "string") { fragment.append(part); continue; }
+    const link = element("a", "message-link", part.href);
+    link.href = part.href;
+    // Isolates the address from right-to-left tricks in the text around it.
+    link.dir = "ltr";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer nofollow";
+    fragment.append(link);
+  }
+  return fragment;
+}
+
+/** True for an encrypted event this device could decrypt. Anything else may come from the server. */
+function readable(event: MatrixEvent): boolean {
+  return event.isEncrypted() && !event.isDecryptionFailure() && !event.isRedacted();
+}
+
+/** Grows the message box with its text, up to about six lines. */
+function fitComposer(input: HTMLTextAreaElement): void {
+  input.style.height = "auto";
+  if (input.value) input.style.height = `${Math.min(input.scrollHeight, 140)}px`;
+  else input.style.removeProperty("height");
+}
+
+/** People whose @name is in the text. */
+function mentionedIn(body: string, people: { userId: string; name: string }[]): string[] {
+  return people.filter((person) => new RegExp(`(^|\\s)@${person.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(body)).map((person) => person.userId);
+}
+
+function focusComposer(value?: string): void {
+  const input = root?.querySelector<HTMLTextAreaElement>(".composer textarea");
+  if (!input) return;
+  if (value !== undefined) input.value = value;
+  fitComposer(input);
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function toggleReaction(room: Room, eventId: string, key: string, mine: MatrixEvent | undefined): Promise<void> {
+  const target = client;
+  if (!target) return;
+  try {
+    if (mine?.getId()) await target.redactEvent(room.roomId, mine.getId()!);
+    else {
+      await requireKnownIdentities(target, room);
+      await target.sendEvent(room.roomId, reactionType as never, { event_id: eventId, key } as never);
+    }
+  } catch (error) { setStatus(`Reaction failed: ${errorMessage(error)}`); }
+}
 let roomSearch = "";
-let activeCall: sdk.MatrixCall | null = null;
 let activeVoiceRecorder: MediaRecorder | null = null;
 let activeVoiceStream: MediaStream | null = null;
 let recoveryState: "checking" | "setup" | "restore" | "ready" = "checking";
 let temporaryRecoveryKey: { id: string; key: Uint8Array<ArrayBuffer> } | null = null;
 // Decrypted attachments are held as object URLs. Insertion order is eviction
 // order, so the oldest entries are released once the budget is exceeded.
-const mediaUrls = new Map<string, { url: string; bytes: number }>();
-const mediaNodes = new Map<string, HTMLAudioElement>();
+const mediaUrls = new Map<string, { url: string; bytes: number; blob: Blob }>();
+const mediaNodes = new Map<string, HTMLMediaElement>();
 const mediaCacheBudget = 192 * 1024 * 1024;
 const mediaCacheEntries = 24;
 let mediaCacheBytes = 0;
 const loadingPictures = new Set<string>();
+// Pictures are never evicted, so a screen full of them can't download in a loop.
+const pictureUrls = new Map<string, string>();
+const maxPictures = 300;
+const maxPictureBytes = 5 * 1024 * 1024;
 const openingOnce = new Set<string>();
 // Event ids whose object URL an open dialog still needs.
 const pinnedMedia = new Set<string>();
@@ -117,6 +268,8 @@ let lastSweepAt = Date.now();
 let verificationDialogRequest: VerificationRequest | null = null;
 // Room id -> user ids in that room that have at least one unverified device.
 const unverifiedMembers = new Map<string, string[]>();
+// Room id -> user ids whose security identity changed and was not accepted yet.
+const changedMembers = new Map<string, string[]>();
 const lastReadEvents = new Map<string, string>();
 const loadingHistory = new Set<string>();
 const presenceCache = new Map<string, { presence: string; lastSeen?: number }>();
@@ -136,7 +289,7 @@ function disappearingDuration(roomId: string): number {
   return disappearingChoices.find((value) => value === stored) ?? 0;
 }
 function messageExpiry(event: MatrixEvent): number | null {
-  const ttl = flag(event.getContent(), "expires_in_ms");
+  const ttl = flag(event.getOriginalContent(), "expires_in_ms");
   return typeof ttl === "number" && disappearingChoices.includes(ttl as never) && ttl > 0 ? event.getTs() + ttl : null;
 }
 function loadViewedOnce(userId: string): void {
@@ -156,6 +309,37 @@ function markViewedOnce(eventId: string): void {
   viewedOnceIds = [eventId, ...viewedOnceIds].slice(0, viewedOnceLimit);
   localStorage.setItem(viewedOnceKey(owner), JSON.stringify(viewedOnceIds));
 }
+/** Deletes a message together with its edits, which carry the full text too. */
+async function redactMessage(target: MatrixClient, roomId: string, eventId: string): Promise<void> {
+  const sender = target.getRoom(roomId)?.findEventById(eventId)?.getSender() ?? currentSession?.userId;
+  const edits: string[] = [];
+  let from: string | undefined;
+  do {
+    const page = await target.fetchRelations(roomId, eventId, "m.replace", null, { limit: 100, from });
+    for (const edit of page.chunk) if (edit.sender === sender && !edit.unsigned?.redacted_because) edits.push(edit.event_id);
+    from = page.next_batch;
+  } while (from && edits.length < 1000);
+  for (const editId of edits) await target.redactEvent(roomId, editId);
+  await target.redactEvent(roomId, eventId);
+}
+let redactingExpired = false;
+const goneErrors = ["M_FORBIDDEN", "M_NOT_FOUND"];
+/** Deletes this account's expired messages, including ones no longer loaded. */
+async function redactExpired(target: MatrixClient, ownId: string): Promise<void> {
+  if (redactingExpired) return;
+  redactingExpired = true;
+  try {
+    for (const item of duePending(ownId).slice(0, 20)) {
+      if (client !== target) return;
+      try { await redactMessage(target, item.roomId, item.eventId); }
+      catch (error) {
+        // Offline or rate limited: the next sweep tries again.
+        if (!goneErrors.includes((error as { errcode?: string }).errcode || "")) return;
+      }
+      dropPending(ownId, item.eventId);
+    }
+  } finally { redactingExpired = false; }
+}
 function sweepExpiredMessages(): void {
   const target = client;
   const ownId = currentSession?.userId;
@@ -170,13 +354,11 @@ function sweepExpiredMessages(): void {
       if (!expires) continue;
       // A message that expired since the last sweep has to disappear from view.
       if (room.roomId === activeRoomId && expires > lastSweepAt && expires <= now) changed = true;
-      if (!eventId?.startsWith("$") || event.isRedacted() || event.getSender() !== ownId || expires > now || redactionsInFlight.has(eventId)) continue;
-      redactionsInFlight.add(eventId);
-      changed = true;
-      void target.redactEvent(room.roomId, eventId).catch(() => {}).finally(() => redactionsInFlight.delete(eventId));
+      if (eventId?.startsWith("$") && !event.isRedacted() && event.getSender() === ownId && event.getRelation()?.rel_type !== "m.replace") addPending(ownId, { roomId: room.roomId, eventId, at: expires });
     }
   }
   lastSweepAt = now;
+  void redactExpired(target, ownId);
   // Re-rendering rebuilds the timeline, so only do it when something changed.
   if (changed && activeRoomId) renderApp();
 }
@@ -185,38 +367,48 @@ setInterval(sweepExpiredMessages, 30000);
 function handleViewOnceReceipt(event: MatrixEvent): void {
   const target = client;
   const roomId = event.getRoomId();
-  const eventId = flag(event.getContent(), "view_once_receipt");
-  if (!target || !roomId || typeof eventId !== "string" || !eventId.startsWith("$") || event.getSender() === currentSession?.userId) return;
+  const eventId = flag(event.getOriginalContent(), "view_once_receipt");
+  if (!target || !roomId || !readable(event) || typeof eventId !== "string" || !eventId.startsWith("$") || event.getSender() === currentSession?.userId) return;
   const original = target.getRoom(roomId)?.getLiveTimeline().getEvents().find((item) => item.getId() === eventId);
-  if (!original || original.isRedacted() || original.getSender() !== currentSession?.userId || flag(original.getContent(), "view_once") !== true || redactionsInFlight.has(eventId)) return;
+  if (!original || original.isRedacted() || original.getSender() !== currentSession?.userId || !readable(original) || flag(original.getOriginalContent(), "view_once") !== true || redactionsInFlight.has(eventId)) return;
+  // Only someone who could decrypt the attachment knows its key.
+  if (flag(event.getOriginalContent(), "view_once_proof") !== mediaProof(original.getOriginalContent().file as EncryptedMedia)) return;
   redactionsInFlight.add(eventId);
   void target.redactEvent(roomId, eventId).catch(() => {}).finally(() => redactionsInFlight.delete(eventId));
 }
 
-async function logScreenshot(roomId: string): Promise<void> {
+async function logCapture(kind: CaptureKind): Promise<void> {
   const target = client;
   const sender = currentSession?.userId;
-  if (!target?.getRoom(roomId)?.hasEncryptionStateEvent() || !sender) return;
+  const roomId = activeSection === "chats" ? activeRoomId : null;
+  const room = roomId ? target?.getRoom(roomId) : null;
+  if (!roomId || !sender || !target || !room?.hasEncryptionStateEvent()) return;
   const now = Date.now();
   if (now - lastScreenshotSignal < 2000) return;
   lastScreenshotSignal = now;
   try {
+    await requireKnownIdentities(target, room);
     await target.sendMessage(roomId, {
       msgtype: sdk.MsgType.Notice,
-      body: `${sender} took a screenshot`,
+      body: `${sender} ${captureText(kind)}`,
       [customKey("screenshot")]: true,
+      [customKey("capture_kind")]: kind,
     } as RoomMessageEventContent);
-    setStatus("Screenshot notice added to the room");
-  } catch (error) { setStatus(`Could not log screenshot: ${errorMessage(error)}`); }
+    setStatus("The room was told about this screen capture");
+  } catch (error) { setStatus(`Could not log the screen capture: ${errorMessage(error)}`); }
 }
-window.addEventListener("keydown", (event) => {
-  if (event.key === "PrintScreen" && activeRoomId && activeSection === "chats") void logScreenshot(activeRoomId);
-});
-// Both spellings: an already-installed APK still dispatches the pre-rename name.
+/** iPhones only report when recording starts or stops, so ask whether it is already running. */
+function askCaptureState(): void {
+  (window as { webkit?: { messageHandlers?: { captureState?: { postMessage(value: string): void } } } }).webkit?.messageHandlers?.captureState?.postMessage("");
+}
+// Windows sends only keyup for PrintScreen.
+for (const name of ["keydown", "keyup"] as const) {
+  window.addEventListener(name, (event) => { if (isCaptureShortcut(event)) void logCapture("shortcut"); });
+}
+window.addEventListener("beforeprint", () => void logCapture("print"));
+// Sent by the native apps. Both spellings: an old APK still uses the pre-rename name.
 for (const name of ["anomychat-screenshot", "sales-messenger-screenshot"]) {
-  window.addEventListener(name, () => {
-    if (activeRoomId && activeSection === "chats") void logScreenshot(activeRoomId);
-  });
+  window.addEventListener(name, (event) => void logCapture(captureKind((event as CustomEvent).detail)));
 }
 
 function presenceLabel(userId: string): string {
@@ -307,6 +499,8 @@ void loadBranding();
 window.addEventListener("focus", () => void loadBranding());
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void loadBranding(); });
 function releaseMedia(eventId: string): void {
+  const picture = pictureUrls.get(eventId);
+  if (picture) { URL.revokeObjectURL(picture); pictureUrls.delete(eventId); }
   const entry = mediaUrls.get(eventId);
   if (!entry) return;
   URL.revokeObjectURL(entry.url);
@@ -324,9 +518,10 @@ function mediaInUse(eventId: string): boolean {
   return Boolean(url && [...document.images].some((image) => image.src === url && !image.complete));
 }
 
-function cacheMediaUrl(eventId: string, url: string, bytes: number): void {
+function cacheMediaUrl(eventId: string, url: string, blob: Blob): void {
+  const bytes = blob.size;
   releaseMedia(eventId);
-  mediaUrls.set(eventId, { url, bytes });
+  mediaUrls.set(eventId, { url, bytes, blob });
   mediaCacheBytes += bytes;
   // Evict oldest first, never the entry just added, so a decrypted 100 MB file
   // cannot be kept alive for the rest of the session.
@@ -339,12 +534,12 @@ function cacheMediaUrl(eventId: string, url: string, bytes: number): void {
 }
 
 function mediaUrlFor(eventId: string): string | undefined {
-  return mediaUrls.get(eventId)?.url;
+  return mediaUrls.get(eventId)?.url ?? pictureUrls.get(eventId);
 }
 
 function clearMediaUrls(): void {
   pinnedMedia.clear();
-  for (const eventId of [...mediaUrls.keys()]) releaseMedia(eventId);
+  for (const eventId of [...mediaUrls.keys(), ...pictureUrls.keys()]) releaseMedia(eventId);
   mediaUrls.clear();
   mediaNodes.clear();
   mediaCacheBytes = 0;
@@ -355,10 +550,11 @@ function clearMediaUrls(): void {
  * Re-renders replace the whole tree, and a freshly created audio element loses
  * playback position, so the element for a voice message is reused.
  */
-function voiceElement(eventId: string, url: string, label: string): HTMLAudioElement {
+function playerElement(eventId: string, url: string, label: string, video = false): HTMLMediaElement {
   const existing = mediaNodes.get(eventId);
   if (existing && existing.src === url) return existing;
-  const audio = element("audio", "voice-playback");
+  const audio = video ? element("video", "media-video") : element("audio", "voice-playback");
+  if (audio instanceof HTMLVideoElement) audio.playsInline = true;
   audio.controls = true;
   audio.preload = "none";
   audio.src = url;
@@ -371,7 +567,7 @@ type PictureKind = "room" | "profile";
 function pictureEvent(room: Room, kind: PictureKind, owner?: string): MatrixEvent | undefined {
   return [...room.getLiveTimeline().getEvents()].reverse().find((event) => {
     if (event.isRedacted() || !event.isEncrypted() || event.isDecryptionFailure() || event.getType() !== "m.room.message") return false;
-    const content = event.getContent();
+    const content = event.getOriginalContent();
     const marker = flag(content, "picture") as { kind?: string; owner?: string } | undefined;
     const sender = event.getSender();
     const authorized = kind === "room" ? !!sender && (room.getMember(sender)?.powerLevel ?? 0) >= 50 : marker?.owner === owner && sender === owner;
@@ -381,7 +577,7 @@ function pictureEvent(room: Room, kind: PictureKind, owner?: string): MatrixEven
 
 function roomAvatar(room: Room, owner?: string): HTMLElement {
   const event = pictureEvent(room, "room") || (owner ? pictureEvent(room, "profile", owner) : undefined);
-  return pictureAvatar(event, (owner || room.name).replace(/^@/, "").slice(0, 1).toUpperCase() || "#", `${room.name} picture`);
+  return pictureAvatar(event, (owner || roomTitle(room, currentSession?.userId)).replace(/^@/, "").slice(0, 1).toUpperCase() || "#", `${roomTitle(room, currentSession?.userId)} picture`);
 }
 
 function pictureAvatar(event: MatrixEvent | undefined, fallback: string, alt: string): HTMLElement {
@@ -393,10 +589,12 @@ function pictureAvatar(event: MatrixEvent | undefined, fallback: string, alt: st
     image.alt = alt;
     return image;
   }
-  if (eventId && !loadingPictures.has(eventId)) {
+  // Each picture is tried once per session.
+  if (eventId && !loadingPictures.has(eventId) && pictureUrls.size < maxPictures) {
     loadingPictures.add(eventId);
-    void loadMediaUrl(eventId, event!.getContent().file as EncryptedMedia, event!.getContent().info?.mimetype)
-      .then(() => { loadingPictures.delete(eventId); renderApp(); })
+    const content = event!.getOriginalContent();
+    void loadMediaUrl(eventId, content.file as EncryptedMedia, content.info?.mimetype, true)
+      .then(() => renderApp())
       .catch(() => { /* An avatar can be missing or older keys may be unavailable. */ });
   }
   return element("span", "room-avatar", fallback);
@@ -434,7 +632,7 @@ async function loadSavedProfilePicture(target: MatrixClient): Promise<void> {
         if (client !== target) return;
         const event = new sdk.MatrixEvent({ ...raw, room_id: ref.roomId, event_id: ref.eventId });
         await target.decryptEventIfNeeded(event);
-        const content = event.getContent();
+        const content = event.getOriginalContent();
         const marker = flag(content, "picture") as { kind?: string; owner?: string } | undefined;
         if (!event.isEncrypted() || event.isDecryptionFailure() || event.getSender() !== owner || event.getType() !== "m.room.message"
           || marker?.kind !== "profile" || marker.owner !== owner || content.msgtype !== "m.image"
@@ -556,61 +754,10 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function videoCameraIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("stroke-linejoin", "round");
-  const camera = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  camera.setAttribute("d", "M3 7.5A2.5 2.5 0 0 1 5.5 5h9A2.5 2.5 0 0 1 17 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 16.5v-9Zm14 2.5 4-3v10l-4-3");
-  icon.append(camera);
-  return icon;
-}
-
-function roomsIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linejoin", "round");
-  const bubble = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  bubble.setAttribute("d", "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z");
-  icon.append(bubble);
-  for (const x of [8, 12, 16]) {
-    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("cx", String(x));
-    dot.setAttribute("cy", "12");
-    dot.setAttribute("r", "0.8");
-    dot.setAttribute("fill", "currentColor");
-    dot.setAttribute("stroke", "none");
-    icon.append(dot);
-  }
-  return icon;
-}
-
-function alertsIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("stroke-linejoin", "round");
-  const bell = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  bell.setAttribute("d", "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4");
-  icon.append(bell);
-  return icon;
-}
-
+let statusAt = 0;
 function setStatus(message: string): void {
   statusText = message;
+  statusAt = Date.now();
   const target = document.querySelector<HTMLElement>("#status");
   if (target) target.textContent = message;
 }
@@ -727,7 +874,14 @@ function renderLogin(): void {
       }
       const baseUrl = server.origin + server.pathname.replace(/\/$/, "");
       const loginClient = sdk.createClient({ baseUrl });
-      const response = await loginClient.loginWithPassword(userInput.value.trim(), passInput.value);
+      const typedName = userInput.value.trim();
+      const response = await loginClient.loginRequest({
+        type: "m.login.password",
+        // "@alice" without a server is not a full address.
+        identifier: { type: "m.id.user", user: typedName.includes(":") ? typedName : typedName.replace(/^@/, "") },
+        password: passInput.value,
+        initial_device_display_name: deviceName(),
+      });
       if (!response.access_token || !response.device_id || !response.user_id) {
         throw new Error("The server did not return a complete device session.");
       }
@@ -740,8 +894,17 @@ function renderLogin(): void {
       };
       const password = passInput.value;
       passInput.value = "";
-      await connect(session);
+      skipMetaMigration(session.userId);
+      await claimTab(showOtherTab, true);
+      try { await connect(session); }
+      catch (error) {
+        // Don't leave an orphaned device on the server.
+        loginClient.setAccessToken(session.accessToken);
+        await loginClient.logout(true).catch(() => {});
+        throw error;
+      }
       saveSession(session);
+      offerRecoveryAfterLogin = true;
       await ensureCrossSigning(client!, session.userId, { password });
     } catch (error) {
       setStatus(`Sign-in failed: ${loginErrorMessage(error)}`);
@@ -758,6 +921,7 @@ async function connect(session: SavedSession): Promise<void> {
   stopRingtone();
   pushFeedbackText = "";
   loadViewedOnce(session.userId);
+  loadPrivateMeta(session.userId);
   notificationsSeenAt = Number(localStorage.getItem(notificationsSeenKey(session.userId))) || Date.now();
   localStorage.setItem(notificationsSeenKey(session.userId), String(notificationsSeenAt));
   if (Capacitor.isNativePlatform() && new URL(session.baseUrl).protocol !== "https:") {
@@ -782,6 +946,7 @@ async function connect(session: SavedSession): Promise<void> {
     accessToken: session.accessToken,
     userId: session.userId,
     deviceId: session.deviceId,
+    fetchFn: syncFetch,
     cryptoCallbacks: {
       cacheSecretStorageKey: (id, _info, key) => { temporaryRecoveryKey = { id, key }; },
       getSecretStorageKey: async ({ keys }) => {
@@ -792,21 +957,34 @@ async function connect(session: SavedSession): Promise<void> {
   });
   // Keep each device's keys across refreshes without opening another device's store.
   await next.initRustCrypto({ cryptoDatabasePrefix: session.cryptoStorePrefix ?? "matrix-js-sdk" });
+  // Encrypt only to devices their owner has signed (MSC4153).
+  next.getCrypto()?.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
   client = next;
   currentSession = session;
   void next.getProfileInfo(session.userId).then((profile) => {
-    if (client === next) { ownDisplayName = profile.displayname || null; renderApp(); }
+    if (client === next) { ownDisplayName = privatePersonName(session.userId) || profile.displayname || null; renderApp(); }
   }).catch(() => { /* The username remains available when profile lookup fails. */ });
   recoveryState = "checking";
   temporaryRecoveryKey = null;
   let readyForAlerts = false;
+  let lastSyncAt = 0;
   next.on(ClientEvent.Sync, (state) => {
     if (state === "ERROR") setStatus("Connection interrupted. Retrying…");
-    else if (state === "PREPARED" || state === "SYNCING") setStatus("Connected");
-    if (state === "PREPARED") { readyForAlerts = true; renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
+    // Every sync lands here, so leave other messages readable for a while.
+    else if ((state === "PREPARED" || state === "SYNCING") && (state === "PREPARED" || statusText.startsWith("Connection interrupted") || Date.now() - statusAt > 8000)) setStatus("Connected");
+    // Retried on each sync until the alert's room has loaded.
+    if (state === "PREPARED" || state === "SYNCING") {
+      lastSyncAt = Date.now();
+      if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
+      if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
+    }
+    if (state === "PREPARED") { if (!readyForAlerts) { showWaitingCalls(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
+    if (readyForAlerts && !toStartOfTimeline && room && event.getType() === "m.room.member" && event.getContent().membership === "join" && event.getPrevContent().membership !== "join") {
+      welcomeNewMember(next, room, event.getStateKey() || "");
+    }
     if (readyForAlerts && !toStartOfTimeline && event.isEncrypted() && event.getSender() !== session.userId && room?.getMyMembership() === "join" && !roomPushMuted(room) && document.hidden && !webPushEnabled(session.userId) && localStorage.getItem(notificationsKey) === "on" && "Notification" in window && Notification.permission === "granted") {
       new Notification(brandName, { body: "New message", tag: room.roomId });
     }
@@ -814,8 +992,9 @@ async function connect(session: SavedSession): Promise<void> {
     renderFromSync();
   });
   next.on(MatrixEventEvent.Decrypted, (event) => {
+    if (absorbPrivateMeta(event, next.getRoom(event.getRoomId()))) renderFromSync();
     handleViewOnceReceipt(event);
-    if (event.getSender() === session.userId && (flag(event.getContent(), "picture") as { kind?: string } | undefined)?.kind === "profile") void loadSavedProfilePicture(next);
+    if (event.getSender() === session.userId && (flag(event.getOriginalContent(), "picture") as { kind?: string } | undefined)?.kind === "profile") void loadSavedProfilePicture(next);
     sweepExpiredMessages(); renderFromSync();
   });
   next.on(ClientEvent.AccountData, (event) => {
@@ -825,10 +1004,26 @@ async function connect(session: SavedSession): Promise<void> {
     else if ([pinnedRoomsAccountData, starredMessagesAccountData, roomWallpapersAccountData].some((type) => localName(type) === name)) applyPreference(event.getType(), event.getContent());
   });
   next.on(RoomEvent.Receipt, renderFromSync);
+  next.on(RoomMemberEvent.Typing, renderFromSync);
   next.on(RoomEvent.LocalEchoUpdated, renderFromSync);
   next.on(RoomEvent.Name, renderFromSync);
-  next.on(RoomEvent.MyMembership, renderFromSync);
-  next.on(RoomEvent.Redaction, () => { clearMediaUrls(); renderFromSync(); });
+  next.on(RoomEvent.MyMembership, (room, membership) => {
+    renderFromSync();
+    // An invitation that waited while this device was offline is an old call.
+    if (membership === "invite" && client === next && Date.now() - lastSyncAt < 40_000 && isCallRoom(room)) showCallInvite(room);
+    if (membership !== "invite" && membership !== "join" && groupRing?.roomId === room.roomId) closeGroupRing();
+  });
+  next.on(RoomEvent.Redaction, (redaction) => {
+    // Release only the redacted message's attachment.
+    const redacted = redaction.event.redacts ?? (redaction.getContent() as { redacts?: unknown }).redacts;
+    if (typeof redacted === "string") { pinnedMedia.delete(redacted); releaseMedia(redacted); loadingPictures.delete(redacted); }
+    renderFromSync();
+  });
+  // Token revoked (password change, admin reset): back to sign-in.
+  next.on(HttpApiEvent.SessionLoggedOut, () => {
+    if (client !== next) return;
+    void signOut({ revoked: true });
+  });
   next.on(UserEvent.Presence, (_event, user) => {
     presenceCache.set(user.userId, { presence: user.presence, lastSeen: user.currentlyActive ? Date.now() : user.getLastActiveTs() || undefined });
     renderFromSync();
@@ -839,20 +1034,150 @@ async function connect(session: SavedSession): Promise<void> {
     verificationDialog(request, "Device verification requested");
   });
   for (const event of [CryptoEvent.DevicesUpdated, CryptoEvent.UserTrustStatusChanged, CryptoEvent.KeysChanged] as const) {
-    next.on(event, () => { if (client === next && activeRoomId) void refreshRoomTrust(activeRoomId); });
+    next.on(event, () => { if (client === next) scheduleTrustRefresh(); });
   }
+  next.on(GroupCallEventHandlerEvent.Ended, renderFromSync);
+  const liveCalls = new Set<string>();
+  next.on(GroupCallEventHandlerEvent.Incoming, (call) => {
+    const roomId = call.room.roomId;
+    const changed = () => {
+      if (client !== next) return;
+      if (groupRing?.roomId === roomId) groupRing.refresh();
+      if (!call.participants.size) liveCalls.delete(roomId);
+      else if (!liveCalls.has(roomId)) {
+        liveCalls.add(roomId);
+        if (!inGroupCall()) groupCallStarted(call.room);
+      }
+      renderFromSync();
+    };
+    call.on(GroupCallEvent.ParticipantsChanged, changed);
+    changed();
+  });
   next.on(CallEventHandlerEvent.Incoming, (call) => {
-    if (client !== next) return;
-    if (activeCall || !next.getRoom(call.roomId)?.hasEncryptionStateEvent()) { call.reject(); return; }
+    // The group call answers its own connections.
+    if (client !== next || call.groupCallId) return;
+    if (!canTakeAnotherCall() || groupRing || !next.getRoom(call.roomId)?.hasEncryptionStateEvent()) {
+      call.reject();
+      if (!ringingCall) stopNativeRinging();
+      void ringRoom(next, call.roomId, { state: "answered" });
+      return;
+    }
     showCall(call, true);
+    const declined = declinedAlert;
+    if (declined && Date.now() - declined.at < 60_000) void roomForAlias(session.userId, [call.roomId], declined.alias).then((roomId) => { if (roomId && ringingCall?.call === call) ringingCall.decline(); });
     if (document.hidden && !webPushEnabled(session.userId) && localStorage.getItem(notificationsKey) === "on" && "Notification" in window && Notification.permission === "granted") {
       new Notification(brandName, { body: "Incoming call — open the app to answer", tag: call.roomId });
     }
   });
+  guardCallEvents(next);
   await next.startClient({ initialSyncLimit: 30 });
   renderApp();
-  if (nativePushAvailable() && nativePushEnabled(session.userId)) void enableNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
+  void refreshWebPush(next, session.userId, brandName).catch((error) => setStatus(`Background alerts need attention: ${errorMessage(error)}`));
+  void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
+  void nameThisDevice(next, session.deviceId).catch(() => {});
+  void offerUpdate();
   void refreshRecoveryState(next);
+}
+
+let updateCheckedAt = 0;
+/** Tells Android users about a new version, at most every six hours unless they ask. */
+async function offerUpdate(asked = false): Promise<void> {
+  const target = client;
+  if (!target || !updatesAvailable() || (!asked && Date.now() - updateCheckedAt < 6 * 60 * 60 * 1000)) return;
+  updateCheckedAt = Date.now();
+  try {
+    const { current, version } = await checkForUpdate(target.getHomeserverUrl());
+    if (client !== target) return;
+    if (version && (asked || shouldAsk(version)) && !openCalls().length) showUpdate(target.getHomeserverUrl(), current, version);
+    else if (asked && !version) setStatus(`You have the latest version (${current}).`);
+  } catch (error) { if (asked) setStatus(errorMessage(error)); }
+}
+
+function showUpdate(server: string, current: string, version: string): void {
+  if (document.querySelector(".update-dialog")) return;
+  const dialog = recoveryDialog("Update available", false);
+  dialog.classList.add("update-dialog");
+  const progress = element("p", "muted", "Your chats and sign-in stay on this phone.");
+  const update = element("button", "primary", "Update");
+  const later = element("button", "text-button", "Later");
+  update.type = later.type = "button";
+  update.addEventListener("click", async () => {
+    update.disabled = true;
+    try {
+      await installUpdate(server, (percent) => { progress.textContent = `Downloading… ${percent}%`; });
+      progress.textContent = "Tap Install when Android asks.";
+    } catch (error) { progress.textContent = errorMessage(error); }
+    finally { update.disabled = false; }
+  });
+  later.addEventListener("click", () => { askLater(version); dialog.close(); });
+  dialog.append(element("p", "", `Version ${version} is ready. You have ${current}.`), progress, update, later);
+}
+
+/** Updates rooms this account manages, so members can no longer end each other's calls. */
+async function updateCallLevels(target: MatrixClient): Promise<void> {
+  for (const room of target.getRooms()) {
+    if (client !== target) return;
+    if (room.getMyMembership() === "join" && callLevelsOutdated(room)) await allowCallsInRoom(target, room).catch(() => {});
+  }
+}
+
+/** Whether a call has already ended or been answered, so opening the app never rings for it again. */
+async function callIsOver(target: MatrixClient, invite: MatrixEvent, fresh: boolean): Promise<boolean> {
+  const roomId = invite.getRoomId()!;
+  const timeline = target.getRoom(roomId)?.getLiveTimeline().getEvents() ?? [];
+  let events = timeline.slice(timeline.indexOf(invite) + 1);
+  if (fresh) {
+    // Just after opening, the first sync can be an old copy that stops partway through a call.
+    const recent = await target.createMessagesRequest(roomId, null, 30, Direction.Backward).catch(() => null);
+    if (recent) events = recent.chunk.map(target.getEventMapper({ preventReEmit: true }));
+  }
+  const callId = invite.getContent().call_id;
+  for (const event of events) {
+    await target.decryptEventIfNeeded(event).catch(() => {});
+    if (!event.isEncrypted() || event.getContent().call_id !== callId) continue;
+    const type = event.getType();
+    if (type === "m.call.hangup" || type === "m.call.reject" || (type === "m.call.answer" && event.getSender() === target.getUserId())) return true;
+  }
+  return false;
+}
+
+/** Drops call events the server could have written itself, and 1:1 calls in group rooms. */
+function guardCallEvents(target: MatrixClient): void {
+  const handler = target.callEventHandler as unknown as { handleCallEvent(event: MatrixEvent): Promise<void> } | undefined;
+  if (!handler) return;
+  const handle = handler.handleCallEvent.bind(handler);
+  const startedAt = Date.now();
+  handler.handleCallEvent = async (event) => {
+    if (!event.isEncrypted() || event.isDecryptionFailure()) return;
+    const roomId = event.getRoomId();
+    if (!roomId) {
+      // Group call setup must come from someone in that room.
+      const group = target.groupCallEventHandler?.getGroupCallById(event.getContent().conf_id);
+      if (group?.room.getMember(event.getSender() || "")?.membership !== "join") return;
+    }
+    if (roomId && event.getType() === "m.call.invite" && (target.getRoom(roomId)?.getJoinedMemberCount() !== 2 || await callIsOver(target, event, Date.now() - startedAt < 30000))) return;
+    await handle(event);
+  };
+}
+
+/** After a crash this device can still be listed in a call, which would stop new calls there from ringing. */
+function leaveOldGroupCalls(target: MatrixClient): void {
+  if (client !== target || inGroupCall()) return;
+  for (const room of target.getRooms()) {
+    const call = target.getGroupCallForRoom(room.roomId);
+    if (call && groupCallPeople(target, room.roomId).includes(target.getUserId()!)) void call.cleanMemberState().catch(() => {});
+  }
+}
+
+/** The library ignores calls that were already ringing when the app started, so hand them over here. */
+function showWaitingCalls(target: MatrixClient): void {
+  const handler = target.callEventHandler as unknown as { evaluateEventBuffer(events: MatrixEvent[]): Promise<void>; eventBufferPromiseChain?: Promise<void> } | undefined;
+  if (!handler) return;
+  const recent = target.getRooms().filter((room) => room.getMyMembership() === "join" && room.getJoinedMemberCount() === 2)
+    .flatMap((room) => room.getLiveTimeline().getEvents().filter((event) => event.isEncrypted() && event.getLocalAge() < 60_000));
+  if (!recent.length) return;
+  // Later call events wait for these, so a hang-up is never handled before its call.
+  handler.eventBufferPromiseChain = (handler.eventBufferPromiseChain ?? Promise.resolve()).then(() => handler.evaluateEventBuffer(recent)).catch(() => {});
 }
 
 async function refreshRecoveryState(target: MatrixClient): Promise<void> {
@@ -868,6 +1193,11 @@ async function refreshRecoveryState(target: MatrixClient): Promise<void> {
     if (client !== target) return;
     recoveryState = storageKey && backup ? localBackupKey && activeBackupVersion === backup.version ? "ready" : "restore" : "setup";
     renderApp();
+    if (offerRecoveryAfterLogin && !document.querySelector("dialog[open]")) {
+      offerRecoveryAfterLogin = false;
+      if (recoveryState === "restore") requestRecoveryKey(true);
+      else if (recoveryState === "setup") recoverySetupOptions(true);
+    }
   } catch (error) {
     if (client === target) setStatus(`Recovery status unavailable: ${errorMessage(error)}`);
   }
@@ -878,14 +1208,15 @@ function recoveryDialog(title: string, closeable = true): HTMLDialogElement {
   const heading = element("h2", "", title);
   if (closeable) {
     const header = element("div", "dialog-heading");
-    const close = element("button", "dialog-close", "×");
+    const close = element("button", "dialog-close");
+    close.append(icon("x"));
     close.type = "button";
     close.ariaLabel = `Close ${title}`;
     close.addEventListener("click", () => dialog.close());
     header.append(heading, close);
     dialog.append(header);
   } else dialog.append(heading);
-  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("close", () => { if (!dialog.open) dialog.remove(); });
   document.body.append(dialog);
   dialog.showModal();
   return dialog;
@@ -947,18 +1278,16 @@ function roomForm(): void {
     feedback.textContent = "Creating encrypted room…";
     try {
       const inviteeId = invitee.value.trim() ? matrixUserId(invitee.value, session.userId) : "";
-      if (inviteeId) await target.getProfileInfo(inviteeId);
-      const result = await target.createRoom({
-        name: name.value.trim(),
-        visibility: "private" as sdk.Visibility,
-        preset: "private_chat" as sdk.Preset,
-        invite: inviteeId ? [inviteeId] : [],
-        initial_state: [{ type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } }],
-      });
+      const known = inviteeId ? await accountKnown(target, inviteeId) : true;
+      const result = await createEncryptedRoom(target, inviteeId ? [inviteeId] : []);
+      if (client !== target) return;
+      const roomName = name.value.trim();
+      let named = true;
+      if (roomName) named = await waitForEncryptedRoom(target, result.room_id).then((created) => sendRoomMeta(target, created, { name: roomName })).then(() => true, () => false);
       if (client !== target) return;
       activeRoomId = result.room_id;
       dialog.close();
-      setStatus("Encrypted room created");
+      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Encrypted room created, but the name was not saved. Set it in Room details.");
       renderApp();
     } catch (error) {
       feedback.textContent = `Could not create room: ${errorMessage(error)}`;
@@ -967,6 +1296,28 @@ function roomForm(): void {
   });
   dialog.append(form);
   name.focus();
+}
+
+function createEncryptedRoom(target: MatrixClient, invite: string[], type?: string): Promise<{ room_id: string }> {
+  return target.createRoom({
+    visibility: "private" as sdk.Visibility,
+    preset: "private_chat" as sdk.Preset,
+    invite,
+    ...(type ? { creation_content: { type } } : {}),
+    // New message key daily or every 50 messages: a leaked key unlocks less.
+    initial_state: [{ type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2", rotation_period_ms: 86_400_000, rotation_period_msgs: 50 } }, groupCallState()],
+    power_level_content_override: { events: { ...defaultRoomEventLevels, ...callEventLevels } },
+  });
+}
+
+const unknownInvite = "Invitation sent. If they don't receive it, check the spelling of the username.";
+/** The server only confirms accounts you share a room with, so a refusal is not an error. */
+async function accountKnown(target: MatrixClient, userId: string): Promise<boolean> {
+  try { await target.getProfileInfo(userId); return true; }
+  catch (error) {
+    if ((error as { errcode?: string }).errcode === "M_FORBIDDEN") return false;
+    throw error;
+  }
 }
 
 function inviteForm(roomId: string): void {
@@ -993,11 +1344,11 @@ function inviteForm(roomId: string): void {
     feedback.textContent = "Sending invitation…";
     try {
       const inviteeId = matrixUserId(input.value, session.userId);
-      await target.getProfileInfo(inviteeId);
+      const known = await accountKnown(target, inviteeId);
       await target.invite(roomId, inviteeId);
       if (client !== target) return;
       dialog.close();
-      setStatus("Invitation sent");
+      setStatus(known ? "Invitation sent" : unknownInvite);
     } catch (error) {
       feedback.textContent = `Could not invite: ${errorMessage(error)}`;
       submit.disabled = false;
@@ -1013,6 +1364,20 @@ function inviteForm(roomId: string): void {
 // devices by comparing emoji (SAS).
 
 /** Password re-auth for uploading cross-signing keys, including the 401 challenge. */
+/** A plain name for device lists, such as "Chrome on Windows". */
+function deviceName(): string {
+  if (Capacitor.isNativePlatform()) return Capacitor.getPlatform() === "ios" ? "iPhone app" : "Android app";
+  const agent = navigator.userAgent;
+  const browser = /Edg\//.test(agent) ? "Edge" : /Firefox\//.test(agent) ? "Firefox" : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "Browser";
+  const system = /Android/.test(agent) ? "Android" : /iPhone|iPad/.test(agent) ? "iPhone" : /Windows/.test(agent) ? "Windows" : /Mac OS/.test(agent) ? "Mac" : /Linux/.test(agent) ? "Linux" : "";
+  return system ? `${browser} on ${system}` : browser;
+}
+
+/** Names devices signed in before names were set. */
+async function nameThisDevice(target: MatrixClient, deviceId: string): Promise<void> {
+  if (!(await target.getDevice(deviceId)).display_name) await target.setDeviceDetails(deviceId, { display_name: deviceName() });
+}
+
 function passwordAuth(userId: string, password: string) {
   return async (makeRequest: (auth: sdk.AuthDict | null) => Promise<void>): Promise<void> => {
     try {
@@ -1048,7 +1413,7 @@ async function ensureCrossSigning(target: MatrixClient, userId: string, options:
         ["master", "self_signing", "user_signing"].map((name) => target.secretStorage.get(`m.cross_signing.${name}`)),
       );
       if (!storedKeys || storedKeys.some((key) => !key)) {
-        setStatus("This account already has device signing. Verify this device from another of your devices, or restore your recovery key.");
+        setStatus("This device is locked until you enter your recovery key (Settings) or verify it from another of your devices.");
         return;
       }
     }
@@ -1058,12 +1423,41 @@ async function ensureCrossSigning(target: MatrixClient, userId: string, options:
   }
 }
 
-function trustLabel(verified: boolean, own: boolean): string {
-  if (verified) return "✓ Verified";
-  return own ? "⚠ Unverified — verify it or sign it out" : "⚠ Unverified";
+/** The member's display name in this room, falling back to the Matrix ID. */
+function senderName(room: Room | null | undefined, userId: string | undefined): string {
+  if (!userId) return "Unknown";
+  const nameOf = (id: string) => privatePersonName(id) || room?.getMember(id)?.name || id;
+  const name = nameOf(userId);
+  // Two people with one name could be mistaken for each other.
+  const shared = room?.getJoinedMembers().some((member) => member.userId !== userId && nameOf(member.userId).toLocaleLowerCase() === name.toLocaleLowerCase());
+  return shared ? `${name} (${userId})` : name;
 }
 
-/** Records which members of a room still have unverified devices. */
+function trustLabel(verified: boolean, own: boolean): string {
+  if (verified) return "Verified";
+  return own ? "Unverified — verify it or sign it out" : "Unverified";
+}
+
+let trustRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+/** Re-checks device trust in every encrypted room after a key or verification change. */
+function scheduleTrustRefresh(delay = 400): void {
+  if (trustRefreshTimer) clearTimeout(trustRefreshTimer);
+  trustRefreshTimer = setTimeout(() => {
+    trustRefreshTimer = null;
+    const target = client;
+    if (!target) return;
+    const rooms = target.getRooms().filter((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent());
+    rooms.sort((a, b) => (a.roomId === activeRoomId ? -1 : b.roomId === activeRoomId ? 1 : 0));
+    void (async () => { for (const room of rooms.slice(0, 60)) { if (client !== target) return; await refreshRoomTrust(room.roomId); } })();
+  }, delay);
+}
+
+/** Everyone who receives this room's message keys: members and people invited. */
+function keyRecipients(room: Room) {
+  return [...room.getJoinedMembers(), ...room.getMembersWithMembership("invite")];
+}
+
+/** Records which people in a room have unverified devices or a new identity. */
 async function refreshRoomTrust(roomId: string): Promise<void> {
   const target = client;
   const crypto = target?.getCrypto();
@@ -1071,18 +1465,23 @@ async function refreshRoomTrust(roomId: string): Promise<void> {
   const ownId = currentSession?.userId;
   if (!target || !crypto || !room || !ownId || !room.hasEncryptionStateEvent()) return;
   try {
-    const devices = await crypto.getUserDeviceInfo(room.getJoinedMembers().map((member) => member.userId), true);
+    const people = keyRecipients(room).map((member) => member.userId);
+    const devices = await crypto.getUserDeviceInfo(people, true);
+    const changed = await changedIdentities(target, room);
     const unverified: string[] = [];
     for (const [userId, userDevices] of devices) {
       for (const deviceId of userDevices.keys()) {
         if (userId === ownId && deviceId === currentSession?.deviceId) continue;
         const status = await crypto.getDeviceVerificationStatus(userId, deviceId);
-        if (!status?.isVerified()) { unverified.push(userId); break; }
+        // Devices their owner never confirmed cannot read new messages, so they are not a warning.
+        if (status?.signedByOwner && !status.isVerified()) { unverified.push(userId); break; }
       }
     }
     if (client !== target) return;
+    const before = `${unverifiedMembers.get(roomId)}|${changedMembers.get(roomId)}`;
     unverifiedMembers.set(roomId, unverified);
-    if (activeRoomId === roomId) renderApp();
+    changedMembers.set(roomId, changed);
+    if (before !== `${unverified}|${changed}`) renderFromSync();
   } catch { /* Device lists can be unavailable while offline. */ }
 }
 
@@ -1141,7 +1540,8 @@ function verificationDialog(request: VerificationRequest, title: string): void {
       feedback.textContent = "Verified. Both devices now trust each other.";
       codes.replaceChildren();
       actions.replaceChildren(close);
-      if (activeRoomId) void refreshRoomTrust(activeRoomId);
+      scheduleTrustRefresh(0);
+      setTimeout(() => scheduleTrustRefresh(0), 3000);
     }).catch((error: unknown) => {
       feedback.textContent = `Verification failed: ${errorMessage(error)}`;
       codes.replaceChildren();
@@ -1200,40 +1600,92 @@ async function showDevices(): Promise<void> {
   dialog.append(status);
   try {
     const crypto = target.getCrypto();
-    const response = await target.getDevices();
+    const [response, signingReady, keys] = await Promise.all([
+      target.getDevices(),
+      crypto?.isCrossSigningReady() ?? false,
+      crypto?.getUserDeviceInfo([session.userId], true).then((all) => all.get(session.userId)),
+    ]);
+    const rows = await Promise.all(response.devices.map(async (device) => ({ device, trust: await crypto?.getDeviceVerificationStatus(session.userId, device.device_id) })));
     if (client !== target) { dialog.close(); return; }
-    const signingReady = crypto ? await crypto.isCrossSigningReady() : false;
-    if (client !== target) { dialog.close(); return; }
-    status.textContent = `${response.devices.length} registered device(s). Verify each of your devices; an administrator can revoke a lost one.`;
-    if (!signingReady) {
-      dialog.append(element("p", "setting-feedback", "Device signing is not available on this device yet. Verify this device from another of your devices, or restore your recovery key, before verifying others."));
-    }
+    rows.sort((a, b) => Number(b.device.device_id === session.deviceId) - Number(a.device.device_id === session.deviceId) || Number(b.device.last_seen_ts ?? 0) - Number(a.device.last_seen_ts ?? 0));
+    const others = rows.map((row) => row.device.device_id).filter((id) => id !== session.deviceId);
+    status.textContent = others.length ? "Sign out any device you no longer use or do not recognize." : "This is your only signed-in device.";
+    if (!signingReady) dialog.append(element("p", "setting-feedback", "This device is still locked. Enter your recovery key in Settings, or verify it from another of your devices."));
     const list = element("ul", "member-list");
-    for (const device of response.devices) {
-      const item = element("li", "member-row");
+    for (const { device, trust } of rows) {
       const own = device.device_id === session.deviceId;
+      const item = element("li", "member-row");
       const label = element("span", "", `${device.display_name || "Unnamed device"} · ${device.device_id}${own ? " (this device)" : ""}`);
       const lastSeen = Number(device.last_seen_ts);
-      if (Number.isFinite(lastSeen) && lastSeen > 0) label.append(element("small", "", `Last active ${new Date(lastSeen).toLocaleString()}`));
-      const verified = crypto ? Boolean((await crypto.getDeviceVerificationStatus(session.userId, device.device_id))?.isVerified()) : false;
-      if (client !== target) { dialog.close(); return; }
-      label.append(element("small", verified ? "trust-verified" : "trust-unverified", trustLabel(verified, true)));
+      if (lastSeen > 0) label.append(element("small", "", `Last active ${new Date(lastSeen).toLocaleString()}`));
+      if (trust?.isVerified()) label.append(withIcon(element("small", "trust-verified", "Verified"), "seal-check"));
+      else if (!keys?.has(device.device_id)) label.append(element("small", "muted", "No encryption keys: cannot read messages"));
+      else label.append(withIcon(element("small", "trust-unverified", trust?.signedByOwner ? "Not verified by this device" : "Not verified: cannot read new messages"), "warning"));
       item.append(label);
-      if (!verified && !own && signingReady) {
+      const actions = element("div", "device-actions");
+      if (!own && signingReady && keys?.has(device.device_id) && !trust?.isVerified()) {
         const verify = element("button", "text-button", "Verify");
         verify.type = "button";
         verify.ariaLabel = `Verify device ${device.device_id}`;
         verify.addEventListener("click", () => { dialog.close(); void startDeviceVerification(session.userId, device.device_id); });
-        item.append(verify);
+        actions.append(verify);
       }
+      const remove = element("button", "text-button", "Sign out");
+      remove.type = "button";
+      remove.ariaLabel = `Sign out device ${device.device_id}`;
+      remove.addEventListener("click", () => { dialog.close(); if (own) void confirmSignOut(); else signOutDevices([device.device_id], device.display_name || device.device_id); });
+      actions.append(remove);
+      item.append(actions);
       list.append(item);
     }
     dialog.append(list);
+    if (others.length > 1) {
+      const all = element("button", "danger-button", "Sign out all other devices");
+      all.type = "button";
+      all.addEventListener("click", () => { dialog.close(); signOutDevices(others, `${others.length} other devices`); });
+      dialog.append(all);
+    }
   } catch (error) { status.textContent = `Could not load devices: ${errorMessage(error)}`; }
-  const done = element("button", "primary", "Close");
-  done.type = "button";
-  done.addEventListener("click", () => dialog.close());
-  dialog.append(done);
+}
+
+/** Signs out other devices after checking the password. */
+function signOutDevices(deviceIds: string[], name: string): void {
+  const target = client;
+  const userId = currentSession?.userId;
+  if (!target || !userId) return;
+  const dialog = recoveryDialog(`Sign out ${name}?`);
+  dialog.append(element("p", "", "It loses access at once, stops getting alerts, and erases its messages and keys the next time it connects. Enter your password to confirm."));
+  const form = element("form", "recovery-form");
+  const password = element("input");
+  password.type = "password";
+  password.autocomplete = "current-password";
+  password.placeholder = password.ariaLabel = "Account password";
+  password.required = true;
+  const submit = element("button", "danger-button", "Sign out");
+  submit.type = "submit";
+  const feedback = element("p", "status");
+  form.append(password, submit, feedback);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = "Signing out…";
+    const auth = passwordAuth(userId, password.value);
+    password.value = "";
+    try {
+      await auth(async (dict) => { await target.deleteMultipleDevices(deviceIds, dict ?? undefined); });
+      await Promise.all(deviceIds.map((id) => forgetDeviceAlerts(target, id)));
+      if (client !== target) return;
+      dialog.close();
+      setStatus(deviceIds.length === 1 ? "Device signed out." : `${deviceIds.length} devices signed out.`);
+      scheduleTrustRefresh();
+      void showDevices();
+    } catch (error) {
+      feedback.textContent = (error as { errcode?: string }).errcode === "M_FORBIDDEN" ? "Wrong password. Nothing was changed." : `Could not sign out: ${errorMessage(error)}`;
+      submit.disabled = false;
+    }
+  });
+  dialog.append(form);
+  password.focus();
 }
 
 function roomDetails(roomId: string): void {
@@ -1243,16 +1695,17 @@ function roomDetails(roomId: string): void {
   if (!target || !session || !room) return;
   const dialog = recoveryDialog("Room details");
   const feedback = element("p", "status");
-  const heading = element("h3", "", room.name);
-  dialog.append(heading, element("p", "", `${room.getJoinedMemberCount()} joined member(s)`));
+  const heading = element("h3", "", roomTitle(room, session.userId));
+  const topic = privateTopic(roomId);
+  dialog.append(heading, ...(topic ? [element("p", "muted", topic)] : []), element("p", "", `${room.getJoinedMemberCount()} joined member(s)${room.getInvitedMemberCount() ? `, ${room.getInvitedMemberCount()} invited` : ""}`));
   if ((room.getMember(session.userId)?.powerLevel ?? 0) >= 50) {
     dialog.append(picturePicker("Change room picture", async (file) => { await sendSecurePicture([roomId], file, "room"); }));
   }
-  if (room.currentState.maySendStateEvent("m.room.name", session.userId)) {
+  if (room.hasEncryptionStateEvent() && room.currentState.maySendStateEvent("m.room.name", session.userId)) {
     const form = element("form", "recovery-form");
     const label = element("label", "field-label", "Room name");
     const input = element("input");
-    input.value = room.name;
+    input.value = roomTitle(room, session.userId);
     input.required = true;
     input.maxLength = 120;
     label.append(input);
@@ -1263,7 +1716,8 @@ function roomDetails(roomId: string): void {
       event.preventDefault();
       save.disabled = true;
       try {
-        await target.setRoomName(roomId, input.value.trim());
+        await sendRoomMeta(target, room, { name: input.value.trim() });
+        if (room.currentState.getStateEvents("m.room.name", "")?.getContent()?.name) await target.setRoomName(roomId, "");
         if (client === target) { heading.textContent = input.value.trim(); setStatus("Room renamed"); renderApp(); }
       } catch (error) { feedback.textContent = `Could not rename: ${errorMessage(error)}`; }
       finally { save.disabled = false; }
@@ -1273,14 +1727,16 @@ function roomDetails(roomId: string): void {
   const list = element("ul", "member-list");
   const self = room.getMember(session.userId);
   const canKick = self && room.currentState.hasSufficientPowerLevelFor("kick", self.powerLevel);
+  const manages = self && room.currentState.maySendStateEvent("m.room.power_levels", session.userId);
   const unverified = unverifiedMembers.get(roomId) || [];
   const deviceLists = new Map<string, HTMLElement>();
-  for (const member of room.getJoinedMembers()) {
+  for (const member of keyRecipients(room)) {
     const item = element("li", "member-row room-member");
     const heading = element("div", "room-member-heading");
     const memberLabel = element("span", "", member.userId);
+    if (member.membership === "invite") memberLabel.append(element("small", "muted", "Invited"));
     if (room.hasEncryptionStateEvent() && unverified.includes(member.userId)) {
-      memberLabel.append(element("small", "trust-unverified", trustLabel(false, member.userId === session.userId)));
+      memberLabel.append(withIcon(element("small", "trust-unverified", trustLabel(false, member.userId === session.userId)), "warning"));
     }
     heading.append(memberLabel);
     if (canKick && member.userId !== session.userId && self.powerLevel > member.powerLevel) {
@@ -1296,13 +1752,25 @@ function roomDetails(roomId: string): void {
       });
       heading.append(remove);
     }
+    if (manages && member.membership === "join" && member.userId !== session.userId && self.powerLevel >= 100 && member.powerLevel < 100) {
+      const promote = element("button", "text-button", "Make admin");
+      promote.type = "button";
+      promote.ariaLabel = `Make ${member.userId} an admin`;
+      promote.addEventListener("click", async () => {
+        if (!await confirmAction("Make admin?", `${member.userId} will be able to add and remove people, rename the room and delete messages. You cannot undo this for them.`, "Make admin")) return;
+        try { await target.setPowerLevel(roomId, member.userId, 100); promote.remove(); if (client === target) setStatus(`${member.userId} is now an admin`); }
+        catch (error) { feedback.textContent = `Could not make admin: ${errorMessage(error)}`; }
+      });
+      heading.append(promote);
+    }
+    if (member.powerLevel >= 100) memberLabel.append(element("small", "muted", "Admin"));
     const devices = element("div", "room-member-devices", "Loading devices…");
     deviceLists.set(member.userId, devices);
     item.append(heading, devices);
     list.append(item);
   }
   dialog.append(list, feedback);
-  dialog.append(element("p", "muted", "Screenshot notices are automatic in the Android 14+ native app for supported captures. Browser detection is best effort; use Log a screenshot I took from the room menu when needed."));
+  dialog.append(element("p", "muted", "The Android app blocks screenshots. The iPhone app and printing are logged here automatically. Browsers cannot detect every screenshot or recording."));
   const done = element("button", "text-button", "Close");
   done.type = "button";
   done.addEventListener("click", () => dialog.close());
@@ -1312,11 +1780,14 @@ function roomDetails(roomId: string): void {
     for (const [userId, devices] of deviceLists) {
       if (!dialog.open || client !== target) return;
       const rows: HTMLElement[] = [];
+      let locked = 0;
       for (const [deviceId, device] of allDevices.get(userId) || []) {
         if (userId === session.userId && deviceId === session.deviceId) continue;
-        const verified = (await crypto.getDeviceVerificationStatus(userId, deviceId))?.isVerified() || false;
+        const trust = await crypto.getDeviceVerificationStatus(userId, deviceId);
+        if (!trust?.signedByOwner) { locked++; continue; }
+        const verified = trust.isVerified();
         const row = element("div", "room-device-row");
-        row.append(element("small", verified ? "trust-verified" : "trust-unverified", `${device.displayName || deviceId} · ${verified ? "Verified" : "Unverified"}`));
+        row.append(withIcon(element("small", verified ? "trust-verified" : "trust-unverified", `${device.displayName || deviceId} · ${verified ? "Verified" : "Unverified"}`), verified ? "seal-check" : "warning"));
         if (!verified) {
           const verify = element("button", "text-button", "Verify device");
           verify.type = "button";
@@ -1326,6 +1797,7 @@ function roomDetails(roomId: string): void {
         }
         rows.push(row);
       }
+      if (locked) rows.push(element("small", "muted", `${locked} old or unconfirmed sign-in${locked === 1 ? "" : "s"}: cannot read new messages`));
       devices.replaceChildren(...(rows.length ? rows : [element("small", "trust-verified", "No other devices to verify")]));
     }
   }).catch(() => { for (const devices of deviceLists.values()) devices.textContent = "Device list unavailable. Try again after reconnecting."; });
@@ -1385,9 +1857,10 @@ async function showStarredMessages(roomId: string): Promise<void> {
       if (!dialog.open || client !== target) return;
       const event = new sdk.MatrixEvent({ ...raw, room_id: ref.roomId, event_id: ref.eventId });
       await target.decryptEventIfNeeded(event);
-      const body = event.isRedacted() ? "Message deleted" : event.isDecryptionFailure() ? "Restore encrypted messages to read this message"
+      const starred = event.getOriginalContent().body;
+      const body = event.isRedacted() ? "Message deleted" : !event.isEncrypted() ? "Message unavailable" : event.isDecryptionFailure() ? "Restore encrypted messages to read this message"
         : messageExpiry(event) && messageExpiry(event)! <= Date.now() ? "Message expired"
-        : typeof event.getContent().body === "string" ? event.getContent().body : "Attachment";
+        : typeof starred === "string" ? starred : "Attachment";
       row.replaceChildren(element("strong", "", event.getSender() || "Unknown"), element("p", "", body.slice(0, 300)));
     } catch { row.replaceChildren(element("p", "", "Message unavailable")); }
     const remove = element("button", "text-button", "Remove star");
@@ -1416,26 +1889,48 @@ function showMessageInfo(room: Room, event: MatrixEvent): void {
   dialog.append(element("p", "muted", "Delivery to an individual device cannot be confirmed by this room. A read receipt appears when a member sends one."));
 }
 
+const microphoneBlocked = "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+
+/** While hidden, the phone's own alert rings. Once the app shows the call, it takes over. */
+function ringsHere(): boolean {
+  if (document.hidden) return !nativePushEnabled(currentSession?.userId || "");
+  stopNativeRinging();
+  return true;
+}
+
 function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: boolean): void {
-  activeCall = call;
   const video = requestedVideo ?? call.type === "video";
   const dialog = recoveryDialog(`${incoming ? "Incoming" : "Starting"} ${video ? "video" : "voice"} call`, false);
   dialog.classList.add("call-dialog", video ? "video-call" : "voice-call");
-  const roomName = client?.getRoom(call.roomId)?.name || "conversation";
-  dialog.querySelector("h2")!.textContent = roomName;
+  const callRoom = client?.getRoom(call.roomId);
+  const roomName = callRoom ? roomTitle(callRoom, currentSession?.userId) : "conversation";
+  const personId = incoming ? call.getOpponentMember()?.userId : callRoom?.getJoinedMembers().find((member) => member.userId !== currentSession?.userId)?.userId;
+  const person = personId ? senderName(callRoom, personId) : roomName;
+  dialog.querySelector("h2")!.textContent = person;
   const feedback = element("p", "call-feedback", incoming ? `Incoming ${video ? "video" : "voice"} call` : "Calling…");
+  const timer = element("p", "call-timer");
+  let connectedAt: number | null = null;
+  let note = "";
+  let noteUntil = 0;
+  /** Shows a short message, then returns to the call's state. */
+  const say = (text: string) => { note = text; noteUntil = Date.now() + 4000; feedback.textContent = text; };
   const ringButton = element("button", "ringtone-unlock", "Tap to play ringtone");
   ringButton.type = "button";
   ringButton.hidden = true;
   ringButton.addEventListener("click", () => {
-    void startRingtone().then((started) => { ringButton.hidden = started; });
+    void startRingtone(waiting).then((started) => { ringButton.hidden = started; });
   });
-  if (incoming && ringtoneEnabled()) {
-    void startRingtone().then((started) => {
-      if (activeCall !== call || call.state !== CallState.Ringing) { stopRingtone(); return; }
+  const waiting = openCalls().length > 0;
+  // In the background the phone's own call alert rings instead.
+  const ring = () => {
+    if (!incoming || call.state !== CallState.Ringing || !ringsHere() || !ringtoneEnabled()) return;
+    void startRingtone(waiting).then((started) => {
+      if (call.state !== CallState.Ringing) { stopRingtone(); return; }
       ringButton.hidden = started;
     });
-  }
+  };
+  ring();
+  document.addEventListener("visibilitychange", ring);
   const remote = document.createElement(video ? "video" : "audio");
   remote.autoplay = true;
   remote.controls = false;
@@ -1454,81 +1949,50 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   sharedScreen.hidden = true;
   sharedScreen.ariaLabel = "Shared screen";
   const media = element("div", "call-media");
-  if (!video) media.append(element("div", "call-person-avatar", roomName.slice(0, 1).toUpperCase()));
+  if (!video) media.append(element("div", "call-person-avatar", person.replace(/^@/, "").slice(0, 1).toUpperCase()));
   media.append(remote);
   if (video) media.append(sharedScreen);
   if (video) media.append(local);
   const controls = element("div", "call-controls");
-  const callIcon = (name: string) => {
-    const paths: Record<string, string> = {
-      mic: "M12 18a4 4 0 0 0 4-4V7a4 4 0 0 0-8 0v7a4 4 0 0 0 4 4Zm-7-5a7 7 0 0 0 14 0M12 20v3m-4 0h8",
-      muted: "M3 3l18 18M9 9v5a4 4 0 0 0 7 2.6M8 5.2A4 4 0 0 1 16 7v5M5 13a7 7 0 0 0 12 4.9M19 13a7 7 0 0 1-.5 2.6M12 20v3m-4 0h8",
-      camera: "M3 6h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm15 4 5-3v10l-5-3",
-      flip: "M20 7a8 8 0 0 0-14-2L4 7m0-4v4h4M4 17a8 8 0 0 0 14 2l2-2m0 4v-4h-4",
-      screen: "M3 4h18v13H3zM8 21h8m-4-4v4",
-      phone: "M4 15c4-4 12-4 16 0l-2 4-4-2v-2h-4v2l-4 2z",
-    };
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.setAttribute("viewBox", "0 0 24 24");
-    icon.setAttribute("width", "24");
-    icon.setAttribute("height", "24");
-    icon.setAttribute("fill", "none");
-    icon.setAttribute("stroke", "currentColor");
-    icon.setAttribute("stroke-width", "2");
-    icon.setAttribute("stroke-linecap", "round");
-    icon.setAttribute("stroke-linejoin", "round");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", paths[name]);
-    icon.append(path);
-    return icon;
-  };
-  const control = (label: string, icon: string, className = "call-control", shortLabel = label) => {
-    const button = element("button", className);
-    button.type = "button";
-    button.ariaLabel = label;
-    button.title = label;
-    const iconHolder = element("span", "call-control-icon");
-    iconHolder.append(callIcon(icon));
-    button.append(iconHolder, element("span", "call-control-label", shortLabel));
-    return button;
-  };
-  const updateControl = (button: HTMLButtonElement, label: string, icon: string, shortLabel = label) => {
-    button.ariaLabel = label;
-    button.title = label;
-    button.querySelector(".call-control-icon")!.replaceChildren(callIcon(icon));
-    button.querySelector(".call-control-label")!.textContent = shortLabel;
-  };
-  const play = element("button", "call-control", "▶ Play media");
+  const control = callControl;
+  const updateControl = updateCallControl;
+  const play = element("button", "call-control", "Play media");
   play.type = "button";
+  withIcon(play, "play-fill");
   play.hidden = true;
   const startPlayback = async () => {
     try { await remote.play(); play.hidden = true; }
-    catch { play.hidden = false; feedback.textContent = "Tap Play call media to start video and audio."; }
+    catch (error) {
+      // Other errors only mean the stream was replaced while starting.
+      if ((error as Error).name !== "NotAllowedError") return;
+      play.hidden = false;
+      say("Tap Play media to hear and see the call.");
+    }
   };
   play.addEventListener("click", () => void startPlayback());
   remote.addEventListener("playing", () => { play.hidden = true; });
-  const mic = control("Mute", "mic");
+  const mic = control("Mute", "microphone");
   mic.addEventListener("click", async () => {
     mic.disabled = true;
     try {
       const muted = await call.setMicrophoneMuted(!call.isMicrophoneMuted());
-      updateControl(mic, muted ? "Unmute" : "Mute", muted ? "muted" : "mic");
+      updateControl(mic, muted ? "Unmute" : "Mute", muted ? "microphone-slash" : "microphone");
       mic.classList.toggle("muted", muted);
-    } catch (error) { feedback.textContent = `Microphone control failed: ${errorMessage(error)}`; }
-    finally { mic.disabled = false; }
+    } catch (error) { say(`Microphone control failed: ${errorMessage(error)}`); }
+    finally { mic.disabled = view.held(); }
   });
-  const camera = control("Camera off", "camera", "call-control", "Video");
+  const camera = control("Camera off", "video-camera", "call-control", "Video");
   camera.addEventListener("click", async () => {
     camera.disabled = true;
     try {
       const muted = await call.setLocalVideoMuted(!call.isLocalVideoMuted());
-      updateControl(camera, muted ? "Camera on" : "Camera off", "camera", "Video");
+      updateControl(camera, muted ? "Camera on" : "Camera off", muted ? "video-camera-slash" : "video-camera", "Video");
       camera.classList.toggle("muted", muted);
       refreshMedia();
-    } catch (error) { feedback.textContent = `Camera control failed: ${errorMessage(error)}`; }
-    finally { camera.disabled = false; }
+    } catch (error) { say(`Camera control failed: ${errorMessage(error)}`); }
+    finally { camera.disabled = view.held(); }
   });
-  const flip = control("Flip camera", "flip", "call-control", "Flip");
+  const flip = control("Flip camera", "camera-rotate", "call-control", "Flip");
   flip.hidden = true;
   flip.addEventListener("click", async () => {
     const current = call.localUsermediaStream?.getVideoTracks()[0];
@@ -1545,57 +2009,133 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
         || cameras.find((device) => device.deviceId !== currentId);
       if (!next) throw new Error("No other camera is available.");
       await client.getMediaHandler().setVideoInput(next.deviceId);
-      feedback.textContent = "Camera switched";
+      say("Camera switched");
       local.srcObject = null;
       refreshMedia();
-    } catch (error) { feedback.textContent = `Could not switch camera: ${errorMessage(error)}`; }
-    finally { flip.disabled = false; }
+    } catch (error) { say(`Could not switch camera: ${errorMessage(error)}`); }
+    finally { flip.disabled = view.held(); }
   });
-  const share = control("Share screen", "screen", "call-control", "Share");
+  const share = control("Share screen", "monitor-arrow-up", "call-control", "Share");
   share.addEventListener("click", async () => {
     share.disabled = true;
     try {
       const enabled = await call.setScreensharingEnabled(!call.localScreensharingStream);
-      updateControl(share, enabled ? "Stop sharing" : "Share screen", "screen", enabled ? "Stop" : "Share");
-      feedback.textContent = enabled ? "You are sharing your screen" : "Screen sharing stopped";
-    } catch (error) { feedback.textContent = `Screen sharing failed: ${errorMessage(error)}`; }
-    finally { share.disabled = false; }
+      updateControl(share, enabled ? "Stop sharing" : "Share screen", "monitor-arrow-up", enabled ? "Stop" : "Share");
+      say(enabled ? "You are sharing your screen" : "Screen sharing stopped");
+    } catch (error) { say(`Screen sharing failed: ${errorMessage(error)}`); }
+    finally { share.disabled = view.held(); }
   });
-  const end = control(incoming ? "Decline" : "End call", "phone", "hangup-button", incoming ? "Decline" : "End");
+  const end = control(incoming ? "Decline" : "End call", "phone-disconnect-fill", "hangup-button", incoming ? "Decline" : "End");
   end.addEventListener("click", () => {
     stopRingtone();
     ringButton.hidden = true;
-    if (incoming && call.state === CallState.Ringing) call.reject();
+    if (incoming && call.state === CallState.Ringing) { call.reject(); stopOtherRinging(); }
     else call.hangup(CallErrorCode.UserHangup, false);
     dialog.close();
   });
-  let answer: HTMLButtonElement | undefined;
+  const callClient = client;
+  const view: LiveCall = {
+    name: person, roomId: call.roomId, video,
+    since: () => connectedAt,
+    live: () => [CallState.InviteSent, CallState.CreateAnswer, CallState.Connecting, CallState.Connected].includes(call.state),
+    held: () => call.isRemoteOnHold(),
+    hold: async (on) => {
+      if (connectedAt === null || call.state === CallState.Ended || call.isRemoteOnHold() === on) return;
+      if (on && call.localScreensharingStream) {
+        await call.setScreensharingEnabled(false);
+        updateControl(share, "Share screen", "monitor-arrow-up", "Share");
+      }
+      // A phone call can take the microphone or camera away for good.
+      if (!on && callClient && call.localUsermediaStream?.getTracks().some((track) => track.readyState === "ended")) await callClient.getMediaHandler().updateLocalUsermediaStreams();
+      call.setRemoteOnHold(on);
+      remote.muted = on;
+      if (!on) refreshMedia();
+    },
+    // Closing and reopening puts this window above the other call.
+    raise: () => { if (!dialog.isConnected || !openCalls().some((item) => item !== view)) return; dialog.close(); dialog.showModal(); },
+    end: () => { if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false); finish(); },
+    refresh: () => {
+      const held = view.held();
+      const other = otherCall(view);
+      dialog.classList.toggle("on-hold", held || call.isLocalOnHold());
+      // The room's encrypted name can arrive after the call.
+      const roomName = callRoom ? roomTitle(callRoom, currentSession?.userId) : "";
+      const place = person === roomName ? "" : roomName;
+      mic.hidden = incoming && call.state === CallState.Ringing;
+      timer.textContent = [connectedAt === null ? "" : callTime(Date.now() - connectedAt), place].filter(Boolean).join(" · ");
+      hold.hidden = connectedAt === null;
+      swap.hidden = connectedAt === null || other?.since() == null;
+      updateControl(hold, held ? "Resume call" : "Hold call", held ? "play-fill" : "pause-fill", held ? "Resume" : "Hold");
+      hold.classList.toggle("muted", held);
+      for (const button of [mic, camera, flip, share]) button.disabled = held;
+      if (connectedAt === null || call.state === CallState.Ended) return;
+      feedback.textContent = Date.now() < noteUntil ? note
+        : held ? "On hold"
+        : call.isLocalOnHold() ? `${person} put you on hold`
+        : call.state !== CallState.Connected ? "Reconnecting…"
+        : other?.held() ? `Connected · ${other.name} on hold` : "Connected";
+    },
+  };
+  const tick = setInterval(() => view.refresh(), 1000);
+  const finish = () => {
+    clearInterval(tick);
+    stopRingtone();
+    document.removeEventListener("visibilitychange", ring);
+    if (ringingCall?.call === call) ringingCall = null;
+    if (dialog.open) dialog.close();
+    removeCall(view);
+  };
+  const hold = control("Hold call", "pause-fill", "call-control", "Hold");
+  hold.addEventListener("click", () => { hold.disabled = true; void setHold(view, !view.held()).catch((error) => say(`Hold failed: ${errorMessage(error)}`)).finally(() => { hold.disabled = false; }); });
+  const swap = control("Swap calls", "arrows-left-right", "call-control", "Swap");
+  swap.addEventListener("click", () => { swap.disabled = true; void swapCalls(view).catch((error) => say(`Swap failed: ${errorMessage(error)}`)).finally(() => { swap.disabled = false; }); });
+  /** Stops this account's other phones and browsers from ringing. */
+  const stopOtherRinging = () => { stopNativeRinging(); if (callClient) void ringRoom(callClient, call.roomId, { state: "answered" }); };
+  let answers: HTMLButtonElement[] = [];
   if (incoming) {
-    const answerButton = element("button", "answer-button", video ? "Answer video" : "Answer voice");
-    answer = answerButton;
+    const answerButton = element("button", "answer-button", waiting ? "Hold & answer" : video ? "Answer video" : "Answer voice");
+    const endAndAnswer = element("button", "answer-button end-answer", "End & answer");
+    endAndAnswer.type = "button";
+    endAndAnswer.hidden = !waiting;
+    withIcon(answerButton, video ? "video-camera" : "phone-fill");
+    answers = [answerButton, endAndAnswer];
     answerButton.type = "button";
-    answerButton.addEventListener("click", async () => {
+    const answer = async (endOther: boolean) => {
+      const other = otherCall(view);
+      try { if (other && endOther) other.end(); else if (other) await holdForCall(other); }
+      catch (error) { feedback.textContent = `Could not hold the other call: ${errorMessage(error)}`; return; }
+      if (call.state !== CallState.Ringing) return;
       stopRingtone();
       ringButton.hidden = true;
-      answerButton.disabled = true;
-      answerButton.hidden = true;
-      updateControl(end, "End call", "phone", "End");
+      for (const button of answers) button.hidden = true;
+      updateControl(end, "End call", "phone-disconnect-fill", "End");
       feedback.textContent = "Connecting…";
+      stopOtherRinging();
+      try {
+        // Asked first: once answering fails, the caller can no longer be told.
+        const media = callClient?.getMediaHandler();
+        media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
+      } catch { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneBlocked); return; }
       try { await call.answer(true, video); }
       catch (error) {
         feedback.textContent = `Call failed: ${errorMessage(error)}`;
-        if (call.state === CallState.Ringing) { answerButton.disabled = false; answerButton.hidden = false; }
+        if (call.state === CallState.Ringing) answerButton.hidden = false;
       }
-    });
-    controls.append(answerButton);
+    };
+    answerButton.addEventListener("click", () => void answer(false));
+    endAndAnswer.addEventListener("click", () => void answer(true));
+    controls.append(answerButton, endAndAnswer);
+    ringingCall = { call, roomId: call.roomId, answer: () => answerButton.click(), decline: () => end.click() };
   }
-  controls.append(play, mic);
+  const speaker = control("Speaker on", "speaker-simple-high", "call-control", "Speaker");
+  speakerButton(speaker, (on) => { updateControl(speaker, on ? "Speaker off" : "Speaker on", "speaker-simple-high", "Speaker"); speaker.classList.toggle("on", on); }, (error) => say(errorMessage(error)));
+  controls.append(play, mic, speaker, hold, swap);
   if (video) {
     controls.append(camera, flip);
     if (typeof navigator.mediaDevices?.getDisplayMedia === "function") controls.append(share);
   }
   controls.append(end);
-  dialog.append(feedback, ringButton, media, controls);
+  dialog.append(feedback, timer, ringButton, media, controls);
   const refreshMedia = () => {
     const remoteStream = call.remoteUsermediaStream;
     if (remote.srcObject !== remoteStream) remote.srcObject = remoteStream || null;
@@ -1615,55 +2155,174 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       if (sharedScreen.srcObject !== (screenStream || null)) sharedScreen.srcObject = screenStream || null;
       if (screenStream) void sharedScreen.play().catch(() => { play.hidden = false; });
     }
-    if (remoteStream) {
-      if (remote.paused) play.hidden = false;
-      void startPlayback();
-    }
+    if (remoteStream && remote.paused) void startPlayback();
   };
   remote.addEventListener("click", () => void startPlayback());
   call.on(sdk.CallEvent.FeedsChanged, refreshMedia);
   call.on(sdk.CallEvent.State, (state) => {
-    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; }
-    if (answer && state !== CallState.Ringing) answer.hidden = true;
-    if (state === CallState.Connected) feedback.textContent = "Connected";
-    else if (state === CallState.Connecting) feedback.textContent = "Connecting…";
-    else if (state === CallState.Ended) {
-      if (activeCall === call) activeCall = null;
-      dialog.close();
-      setStatus("Call ended");
-    }
+    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; if (ringingCall?.call === call) ringingCall = null; }
+    if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
+    if (state === CallState.Ended) { ended(); return; }
+    if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); callConnected(); keepQuiet(); }
+    else if (state === CallState.Connecting && connectedAt === null) feedback.textContent = "Connecting…";
+    callsChanged();
     refreshMedia();
   });
-  call.on(sdk.CallEvent.Error, (error) => { feedback.textContent = `Call error: ${error.message}`; });
-  call.on(sdk.CallEvent.Hangup, () => {
-    stopRingtone();
-    if (activeCall === call) activeCall = null;
-    dialog.close();
-    setStatus("Call ended");
-  });
+  // Stops "New message" alerts for the call's own signals.
+  let quiet: ReturnType<typeof setInterval> | undefined;
+  const keepQuiet = () => {
+    const tell = () => { if (callClient) void ringRoom(callClient, call.roomId, { state: "busy" }); };
+    tell();
+    quiet = setInterval(tell, 60_000);
+  };
+  const ended = () => {
+    const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
+    clearInterval(quiet);
+    if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
+    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneBlocked : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
+    finish();
+  };
+  // Both people called at once: the library continues with the other call.
+  call.on(sdk.CallEvent.Replaced, (next) => { finish(); showCall(next, false, video); });
+  call.on(sdk.CallEvent.LocalHoldUnhold, callsChanged);
+  call.on(sdk.CallEvent.Error, (error) => say(`Call error: ${error.message}`));
+  dialog.addEventListener("cancel", (event) => event.preventDefault());
   dialog.addEventListener("close", () => {
-    stopRingtone();
-    if (activeCall === call) {
-      activeCall = null;
-      if (incoming && call.state === CallState.Ringing) call.reject();
-      else if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
-    }
+    if (dialog.open) return;
+    if (incoming && call.state === CallState.Ringing) call.reject();
+    else if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
+    finish();
   });
+  addCall(view);
   refreshMedia();
+  if (incoming && wantedCall && wantedCall.roomId === call.roomId && Date.now() < wantedCall.until) { wantedCall = null; ringingCall?.answer(); }
+}
+
+/** Declined on the ringing screen before this app had loaded the call. */
+let declinedAlert: { alias: string; at: number } | null = null;
+let ringingCall: { call: sdk.MatrixCall; roomId: string; answer: () => void; decline: () => void } | null = null;
+// A call answered from an alert before this app had loaded it.
+let wantedCall: { roomId: string; until: number } | null = null;
+
+function answerFromAlert(roomId: string): void {
+  if (ringingCall?.roomId === roomId) { ringingCall.answer(); return; }
+  if (openCalls().length >= maxOpenCalls || openCalls().some((call) => call.roomId === roomId)) return;
+  const room = client?.getRoom(roomId);
+  if (room && client && groupCallPeople(client, roomId).length) { showGroupRing(room, false); return; }
+  const wanted = { roomId, until: Date.now() + 30000 };
+  wantedCall = wanted;
+  setStatus("Connecting the call…");
+  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); } }, 30000);
+}
+
+const rangAt = new Map<string, number>();
+/** At most one ring a minute per room, so nobody can keep a phone ringing. */
+function mayRing(roomId: string): boolean {
+  if (Date.now() - (rangAt.get(roomId) ?? 0) < 60_000) return false;
+  rangAt.set(roomId, Date.now());
+  return true;
+}
+let groupRing: { roomId: string; refresh: () => void; close: () => void } | null = null;
+function closeGroupRing(): void { groupRing?.close(); }
+
+function groupCallStarted(room: Room): void {
+  const target = client;
+  const ownId = currentSession?.userId;
+  if (!target || !ownId || room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) return;
+  const wanted = wantedCall?.roomId === room.roomId && Date.now() < wantedCall.until;
+  if (wanted) wantedCall = null;
+  const starter = groupCallStartedBy(target, room, 45_000);
+  if (!wanted && (!starter || starter === ownId)) return;
+  if (openCalls().length || groupRing || (!wanted && (room.getJoinedMemberCount() > maxGroupCallSize || roomPushMuted(room) || !mayRing(room.roomId)))) { setStatus(`Group call started in ${roomTitle(room, ownId)}`); return; }
+  showGroupRing(room, !wanted);
+}
+
+/** Shows who started a group call and who is in it, before joining. */
+function showGroupRing(room: Room, ringing: boolean): void {
+  const target = client;
+  if (!target || groupRing) return;
+  const names = () => groupCallPeople(target, room.roomId).map((id) => senderName(room, id));
+  const people = names();
+  const dialog = recoveryDialog(ringing ? `${people[0]} is calling` : "Group call", false);
+  dialog.classList.add("group-ring");
+  const list = element("ul", "group-ring-people");
+  const count = element("p", "muted");
+  const timeout = ringing ? setTimeout(() => dialog.close(), 45_000) : undefined;
+  const refresh = () => {
+    const now = names();
+    if (!now.length) { dialog.close(); setStatus("The group call ended."); return; }
+    count.textContent = `${now.length} in the call now`;
+    list.replaceChildren(...now.map((name) => element("li", "", name)));
+  };
+  dialog.append(element("p", "", `Group call in ${roomTitle(room, currentSession?.userId)}`), count, list);
+  const actions = element("div", "group-ring-actions");
+  for (const [label, video] of [["Join with voice", false], ["Join with video", true]] as const) {
+    const join = element("button", "primary", label);
+    join.type = "button";
+    join.addEventListener("click", () => { dialog.close(); void enterGroupCall(room, video); });
+    actions.append(join);
+  }
+  const later = element("button", "text-button", "Not now");
+  later.type = "button";
+  later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); void ringRoom(target, room.roomId, { state: "answered" }); });
+  dialog.append(actions, later);
+  const ring = () => { if (ringing && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  document.addEventListener("visibilitychange", ring);
+  dialog.addEventListener("close", () => { clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
+  groupRing = { roomId: room.roomId, refresh, close: () => dialog.close() };
+  refresh();
+  if (dialog.open) ring();
+}
+
+function isSmallRoom(room: Room): boolean {
+  return room.getJoinedMemberCount() <= maxGroupCallSize;
+}
+
+/** Small rooms that prove the invited people know this account, so their phones may ring. */
+function sharedRooms(target: MatrixClient, room: Room): string[] {
+  const found = new Set<string>();
+  for (const { userId } of room.getMembersWithMembership("invite")) {
+    const shared = target.getRooms().find((item) => item !== room && item.getMyMembership() === "join" && isSmallRoom(item) && item.getMember(userId)?.membership === "join");
+    if (shared) found.add(shared.roomId);
+  }
+  return [...found];
+}
+
+async function enterGroupCall(room: Room, video: boolean): Promise<void> {
+  const target = client;
+  const ownId = currentSession?.userId;
+  if (!target || !ownId) return;
+  const joining = groupCallPeople(target, room.roomId).length > 0;
+  try {
+    await requireKnownIdentities(target, room);
+    if (!roomAllowsCalls(target, room, ownId) && !await allowCallsInRoom(target, room)) { setStatus("Ask a room admin to allow calls in this room."); return; }
+    let ringing: Promise<string> | null = null;
+    const alone = () => { if (!joining) void ringing?.then((ring) => ringRoom(target, room.roomId, { state: "missed", ring })); };
+    if (!await joinGroupCall(target, room, video, roomTitle(room, ownId), (userId) => senderName(room, userId), setStatus, alone)) return;
+    stopNativeRinging();
+    ringing = ringRoom(target, room.roomId, joining ? { state: "answered" } : { video, ...(isCallRoom(room) ? { shared: sharedRooms(target, room) } : {}) });
+  } catch (error) { setStatus(`Call failed: ${errorMessage(error)}`); }
 }
 
 async function startCall(roomId: string, video: boolean): Promise<void> {
   const target = client;
   const room = target?.getRoom(roomId);
   if (!target || !room?.hasEncryptionStateEvent() || room.getJoinedMemberCount() !== 2) return;
-  if (activeCall) { setStatus("Finish the current call first."); return; }
+  if (openCalls().length || inGroupCall()) { setStatus("Finish the current call first."); return; }
   if (!target.supportsVoip()) { setStatus("This browser does not support voice and video calls."); return; }
   const call = target.createCall(roomId);
   if (!call) { setStatus("Could not create a call in this browser."); return; }
   showCall(call, false, video);
+  let picked = false;
+  let ringing: Promise<string> | null = null;
+  call.on(sdk.CallEvent.State, (state) => {
+    if (state === CallState.Connecting || state === CallState.Connected) picked = true;
+    else if (state === CallState.Ended && ringing && !picked && call.hangupParty !== CallParty.Remote && call.hangupReason !== CallErrorCode.Replaced) void ringing.then((ring) => ringRoom(target, roomId, { state: "missed", ring }));
+  });
   try {
     if (video) await call.placeVideoCall();
     else await call.placeVoiceCall();
+    if (call.state !== CallState.Ended) ringing = ringRoom(target, roomId, { video });
   } catch (error) {
     if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
     setStatus(`Call failed: ${errorMessage(error)}`);
@@ -1697,35 +2356,33 @@ function showRecoveryKey(key: string, note: string, phrase?: string): void {
   dialog.append(value, copy, done);
 }
 
-function recoverySetupOptions(): void {
-  const dialog = recoveryDialog("Set up encrypted recovery");
-  dialog.append(element("p", "", "Choose a random Matrix recovery key or a 20-character phrase. A predictable phrase can make your backup easier to guess."));
+function recoverySetupOptions(afterLogin = false): void {
+  const dialog = recoveryDialog(afterLogin ? "Protect your messages" : "Set up encrypted recovery");
+  if (afterLogin) dialog.append(element("p", "", "Set up recovery once, and you can read all your earlier messages after signing in on a new phone or after signing out."));
+  dialog.append(element("p", "", "Choose a recovery key or a shorter 20-character phrase. Both are generated on this device and are too random to guess."));
   const random = element("button", "primary", "Use random recovery key");
   random.type = "button";
   random.addEventListener("click", () => { dialog.close(); void setupRecovery(); });
   const form = element("form", "recovery-form");
-  const label = element("label", "field-label", "Custom 20-character phrase");
+  const label = element("label", "field-label", "Your 20-character phrase");
   const input = element("input");
   input.type = "text";
-  input.minLength = 20;
-  input.maxLength = 20;
-  input.required = true;
-  input.autocomplete = "off";
-  input.spellcheck = false;
-  input.pattern = "[A-Za-z0-9_\\-]{20}";
-  const randomPhrase = element("button", "text-button", "Generate strong phrase");
+  // Never typed by hand: whoever copies the backup could guess a chosen phrase offline.
+  input.readOnly = true;
+  const randomPhrase = element("button", "text-button", "Generate another");
   randomPhrase.type = "button";
-  randomPhrase.addEventListener("click", () => {
+  const generate = () => {
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     input.value = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) => alphabet[byte & 63]).join("");
-  });
+  };
+  generate();
+  randomPhrase.addEventListener("click", generate);
   const save = element("button", "primary", "Use 20-character phrase");
   save.type = "submit";
   label.append(input);
   form.append(label, randomPhrase, save);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!/^[A-Za-z0-9_-]{20}$/.test(input.value)) return;
     const phrase = input.value;
     input.value = "";
     dialog.close();
@@ -1742,7 +2399,9 @@ async function setupRecovery(passphrase?: string): Promise<void> {
   setStatus("Setting up encrypted key backup…");
   try {
     if (await crypto.getKeyBackupInfo() || await target.secretStorage.getKey()) {
-      throw new Error("Recovery data already exists. Enter its recovery key instead of replacing it.");
+      setStatus("Recovery data already exists for this account.");
+      void lostRecoveryKey();
+      return;
     }
     generatedKey = await crypto.createRecoveryKeyFromPassphrase(passphrase);
     if (!generatedKey.encodedPrivateKey) throw new Error("Could not generate a recovery key.");
@@ -1765,12 +2424,73 @@ async function setupRecovery(passphrase?: string): Promise<void> {
   }
 }
 
-function requestRecoveryKey(): void {
+async function lostRecoveryKey(): Promise<void> {
+  const target = client;
+  const userId = target?.getUserId();
+  if (!target || !userId) return;
+  let loss: RecoveryLoss;
+  try { loss = await recoveryLoss(target); }
+  catch (error) { setStatus(`Could not check recovery: ${errorMessage(error)}`); return; }
+  if (client !== target) return;
+  const nothingLost = !loss.identity && !loss.messages;
+  let failed = false;
+  const dialog = recoveryDialog(nothingLost ? "Make a new recovery key" : "Lost your recovery key?");
+  const form = element("form", "recovery-form");
+  const password = element("input");
+  password.type = "password";
+  password.autocomplete = "current-password";
+  password.placeholder = "Account password";
+  password.ariaLabel = "Account password";
+  password.required = true;
+  if (nothingLost) {
+    dialog.append(element("p", "", "This device is unlocked, so you keep all your messages. Your old recovery key stops working."));
+  } else {
+    dialog.append(
+      element("p", "", "First check your other phones and browsers. If one is still signed in and unlocked, use this option there instead and you lose nothing."),
+      element("p", "", "Starting over makes a new key. Older messages that this device cannot read now are lost for good."),
+    );
+    if (loss.identity) dialog.append(element("p", "", "Your contacts will see that your security identity changed and must accept it before they can message you. Your other devices will need the new key."));
+    form.append(password);
+  }
+  const submit = element("button", nothingLost ? "primary" : "danger-button", nothingLost ? "Make new key" : "Start over");
+  submit.type = "submit";
+  const feedback = element("p", "status");
+  form.append(submit, feedback);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = "Making a new recovery key…";
+    const auth = nothingLost ? undefined : passwordAuth(userId, password.value);
+    password.value = "";
+    try {
+      // Checked again, so a retry after a partial failure keeps what already succeeded.
+      if (failed) loss = await recoveryLoss(target);
+      const key = await replaceRecoveryKey(target, loss, auth);
+      if (client !== target) return;
+      dialog.close();
+      setStatus("Your new recovery key is ready. Save it now.");
+      showRecoveryKey(key, "This replaces your old recovery key.");
+    } catch (error) {
+      failed = true;
+      const wrongPassword = (error as { errcode?: string }).errcode === "M_FORBIDDEN";
+      feedback.textContent = wrongPassword ? "Wrong password. Nothing was changed." : `Could not finish: ${errorMessage(error)} Try again.`;
+      submit.disabled = false;
+    } finally {
+      temporaryRecoveryKey = null;
+      if (client === target) { void refreshRecoveryState(target); scheduleTrustRefresh(); }
+    }
+  });
+  dialog.append(form);
+}
+
+function requestRecoveryKey(afterLogin = false): void {
   const target = client;
   const crypto = target?.getCrypto();
   if (!target || !crypto) return;
-  const dialog = recoveryDialog("Restore encrypted messages");
-  dialog.append(element("p", "", "Enter your Matrix recovery key or, if you set one up, your 20-character phrase. It stays in memory only during this restore."));
+  const dialog = recoveryDialog(afterLogin ? "Unlock your earlier messages" : "Restore encrypted messages");
+  dialog.append(element("p", "", afterLogin
+    ? "Welcome back. Enter your recovery key or 20-character phrase to unlock this device. Until you do (or verify it from another device you are signed in on), it cannot send or receive encrypted messages — this protects you if someone else learns your password."
+    : "Enter your Matrix recovery key or, if you set one up, your 20-character phrase. It stays in memory only during this restore."));
   const form = element("form", "recovery-form");
   const input = element("input");
   input.type = "password";
@@ -1790,9 +2510,15 @@ function requestRecoveryKey(): void {
     try {
       const stored = await target.secretStorage.getKey();
       if (!stored) throw new Error("No recovery backup exists for this account.");
-      const entered = input.value.trim();
+      // Allow pasted keys with spaces or line breaks.
+      const raw = input.value.trim();
+      const compact = raw.replace(/\s+/g, "");
+      const entered = /^[A-Za-z0-9_-]{20}$/.test(compact) ? compact : raw;
       input.value = "";
       const passphrase = stored[1].passphrase;
+      // Without these the server could have replaced the key details with weaker ones.
+      if (!stored[1].mac || !stored[1].iv) throw new Error("The server's recovery details are incomplete.");
+      if (passphrase && passphrase.iterations < 100_000) throw new Error("The server's recovery details are too weak to trust.");
       const key = /^[A-Za-z0-9_-]{20}$/.test(entered) && passphrase?.algorithm === "m.pbkdf2"
         ? await deriveRecoveryKeyFromPassphrase(entered, passphrase.salt, passphrase.iterations, passphrase.bits)
         : decodeRecoveryKey(entered);
@@ -1818,33 +2544,69 @@ function requestRecoveryKey(): void {
       temporaryRecoveryKey = null;
     }
   });
-  dialog.append(form);
+  const lost = element("button", "text-button", "Lost your recovery key?");
+  lost.type = "button";
+  lost.addEventListener("click", () => { dialog.close(); void lostRecoveryKey(); });
+  dialog.append(form, lost);
+  if (afterLogin) {
+    const later = element("button", "text-button", "Later");
+    later.type = "button";
+    later.addEventListener("click", () => dialog.close());
+    dialog.append(later);
+  }
   input.focus();
 }
 
-async function signOut(): Promise<void> {
-  stopRingtone();
-  const old = client;
-  const owner = currentSession?.userId;
-  if (old && owner && webPushEnabled(owner)) {
-    try { await disableWebPush(old, owner); }
-    catch { /* The local push subscription is also removed by disableWebPush. */ }
+/** Signing out deletes this device's keys: warn first when nothing can bring old messages back. */
+async function confirmSignOut(): Promise<void> {
+  if (recoveryState === "setup") {
+    const setUp = await confirmAction("Save your messages first?",
+      "Recovery is not set up. After signing out, this account cannot read its earlier encrypted messages on any new sign-in. Set up a recovery key now — it takes a few seconds.",
+      "Set up recovery");
+    if (setUp) { recoverySetupOptions(); return; }
+    if (!await confirmAction("Sign out without recovery?", "Earlier encrypted messages will not be readable after you sign in again.", "Sign out anyway")) return;
+  } else if (recoveryState === "restore") {
+    if (!await confirmAction("Sign out?", "This device has not unlocked your key backup. Messages it received are still backed up only if another device backed them up. Make sure you still have your recovery key.", "Sign out")) return;
   }
-  if (old && owner && nativePushEnabled(owner)) {
-    try { await disableNativePush(old, owner); }
-    catch { /* A failed removal can be retried from Android settings. */ }
-  }
-  if (activeCall) activeCall.hangup(CallErrorCode.UserHangup, false);
+  await signOut();
+}
+
+/** Ends calls and recording, so no microphone or camera stays on. */
+function endLiveMedia(): void {
+  leaveGroupCall();
+  for (const call of [...openCalls()]) call.end();
+  closeGroupRing();
   if (activeVoiceRecorder?.state === "recording") activeVoiceRecorder.stop();
   activeVoiceStream?.getTracks().forEach((track) => track.stop());
   activeVoiceRecorder = null;
   activeVoiceStream = null;
+}
+
+async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
+  stopRingtone();
+  leaveGroupCall();
+  const old = client;
+  const oldSession = currentSession;
+  const owner = currentSession?.userId;
+  if (old && owner && webPushEnabled(owner)) {
+    try { if (options.revoked) await unsubscribeLocalWebPush(owner); else await disableWebPush(old, owner); }
+    catch { /* The local push subscription is also removed by disableWebPush. */ }
+  }
+  if (old && owner && nativePushEnabled(owner) && !options.revoked) {
+    try { await disableNativePush(old, owner); }
+    catch { /* A failed removal can be retried from Android settings. */ }
+  }
+  await clearNativeAlerts(options.revoked ? owner : undefined).catch(() => {});
+  endLiveMedia();
   client = null;
   currentSession = null;
   temporaryRecoveryKey = null;
   recoveryState = "checking";
   activeRoomId = null;
   draftTextByRoom.clear();
+  replyToByRoom.clear();
+  editingByRoom.clear();
+  searchByRoom.clear();
   clearMediaUrls();
   savedProfilePictureEvent = undefined;
   pinnedRoomIds = [];
@@ -1861,36 +2623,583 @@ async function signOut(): Promise<void> {
   loadingHistory.clear();
   presenceCache.clear();
   viewedOnceIds = [];
+  clearPrivateMeta();
   openRoomMenu = null;
   unverifiedMembers.clear();
+  changedMembers.clear();
   localStorage.removeItem(sessionKey);
   old?.stopClient();
-  try { await old?.logout(); } catch { /* Local sign-out still succeeds offline. */ }
-  setStatus("");
+  let revokeFailed = false;
+  if (!options.revoked) {
+    try { await old?.logout(true); } catch { revokeFailed = true; }
+  }
+  if (owner) forgetLocalUserData(owner);
+  const note = options.revoked ? "This device was signed out, by a password change, another of your devices or an administrator. Sign in again."
+    : revokeFailed ? "Signed out on this device. The server could not be reached, so sign this device out from another one if it was lost." : "";
+  for (const dialog of document.querySelectorAll("dialog")) dialog.close();
   renderLogin();
+  setStatus(note);
+  // Wipe this device's encryption keys and cached rooms.
+  const prefix = oldSession?.cryptoStorePrefix ?? "matrix-js-sdk";
+  localStorage.setItem(wipeKey, JSON.stringify([...pendingWipes(), prefix]));
+  const wiped = await Promise.race([
+    Promise.resolve(old?.clearStores({ cryptoDatabasePrefix: prefix })).then(() => true, () => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+  ]);
+  if (wiped) { finishWipe(prefix); return; }
+  // Something still holds the key store open; it is erased while the page reloads.
+  if (currentSession) return;
+  if (note) sessionStorage.setItem(noteKey, note);
+  location.reload();
 }
 
-type ActivityNotification = { roomId: string; title: string; detail: string; timestamp: number };
+const wipeKey = "anomychat-wipe-v1";
+const noteKey = "anomychat-signed-out-note";
+function pendingWipes(): string[] {
+  try { return JSON.parse(localStorage.getItem(wipeKey) || "[]") as string[]; } catch { return []; }
+}
+function finishWipe(prefix: string): void {
+  const left = pendingWipes().filter((item) => item !== prefix);
+  if (left.length) localStorage.setItem(wipeKey, JSON.stringify(left)); else localStorage.removeItem(wipeKey);
+}
+/** Erases key stores that a sign-out could not finish erasing. */
+function finishPendingWipes(): void {
+  for (const prefix of new Set(pendingWipes())) {
+    const removed = ["matrix-sdk-crypto", "matrix-sdk-crypto-meta"].map((name) => new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(`${prefix}::${name}`);
+      request.onsuccess = () => resolve();
+    }));
+    void Promise.all(removed).then(() => finishWipe(prefix));
+  }
+}
+
+/** Removes per-account keys (viewed-once, expiry, clear times, alert state) for a signed-out user. */
+function forgetLocalUserData(userId: string): void {
+  const prefix = storageKey("");
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    // Turning Android alerts off is a choice for this phone, so it stays.
+    if (key?.startsWith(prefix) && key.includes(`:${userId}`) && !key.includes("android-push-off")) localStorage.removeItem(key);
+  }
+}
+
 function roomPushMuted(room: Room): boolean {
   return client?.getRoomPushRule("global", room.roomId)?.actions.includes(PushRuleActionName.DontNotify) || false;
 }
-function activityNotifications(): ActivityNotification[] {
-  if (!client || !currentSession) return [];
-  const ownId = currentSession.userId;
-  return client.getRooms().flatMap((room) => {
-    if (room.getMyMembership() === "invite") return [{ roomId: room.roomId, title: "Room invitation", detail: room.name, timestamp: room.currentState.getStateEvents("m.room.member", ownId)?.getTs() || room.getLastActiveTimestamp() || 0 }];
-    if (room.getMyMembership() !== "join") return [];
-    return room.getLiveTimeline().getEvents().flatMap((event) => {
-      if (event.getSender() === ownId || event.isRedacted() || !event.isEncrypted() || event.getTs() <= roomClearTime(room.roomId)) return [];
-      if (event.isDecryptionFailure()) return [{ roomId: room.roomId, title: "Encrypted activity", detail: room.name, timestamp: event.getTs() }];
-      const content = event.getContent();
-      if (event.getType() === "m.call.invite") return [{ roomId: room.roomId, title: "Incoming call", detail: room.name, timestamp: event.getTs() }];
-      if (event.getType() !== "m.room.message" || flag(content, "picture") || flag(content, "view_once_receipt") || flag(content, "screenshot")) return [];
-      if (messageExpiry(event) && messageExpiry(event)! <= Date.now()) return [];
-      const mentioned = Array.isArray(content["m.mentions"]?.user_ids) && content["m.mentions"].user_ids.includes(ownId);
-      return [{ roomId: room.roomId, title: mentioned ? "You were mentioned" : "New message", detail: room.name, timestamp: event.getTs() }];
+type Invite = { room: Room; inviterId: string; at: number };
+type Activity = { invites: Invite[]; live: Room[]; missed: CallRecord[]; unread: Unread[]; captures: Capture[]; locked: boolean };
+/** Real messages only: not edits, pictures of people, or notes the app sends itself. */
+function isChatMessage(room: Room, event: MatrixEvent): boolean {
+  const content = event.getOriginalContent();
+  const expiry = messageExpiry(event);
+  return event.getTs() > roomClearTime(room.roomId) && !(expiry && expiry <= Date.now()) && event.getRelation()?.rel_type !== "m.replace" && !flag(content, "picture") && !flag(content, "view_once_receipt") && !flag(content, "screenshot");
+}
+
+function unreadMessages(room: Room, ownId: string): Unread | null {
+  return unreadIn(room, ownId, (event) => isChatMessage(room, event));
+}
+
+/** The newest message as one line for the room list. */
+function lastMessage(room: Room): { text: string; at: number } | null {
+  const events = room.getLiveTimeline().getEvents();
+  const edited = new Map<string, MatrixEvent>();
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.getType() !== "m.room.message" || !readable(event)) continue;
+    const relation = event.getRelation();
+    if (relation?.rel_type === "m.replace" && relation.event_id) { if (event.status !== EventStatus.NOT_SENT && !edited.has(`${relation.event_id} ${event.getSender()}`)) edited.set(`${relation.event_id} ${event.getSender()}`, event); continue; }
+    if (!isChatMessage(room, event)) continue;
+    const edit = edited.get(`${event.getId()} ${event.getSender()}`);
+    const original = event.getOriginalContent();
+    const content = edit?.getOriginalContent()["m.new_content"] ?? original;
+    const text = flag(original, "view_once") === true ? "View once" : original.msgtype === "m.image" ? "Photo" : original.msgtype === "m.audio" ? "Voice message" : original.msgtype === "m.file" ? String(original.filename ?? original.body ?? "File") : String(content.body ?? "");
+    const own = event.getSender() === currentSession?.userId;
+    const who = own ? "You: " : room.getJoinedMemberCount() > 2 ? `${senderName(room, event.getSender())}: ` : "";
+    return { text: who + text.replace(/\s+/g, " ").slice(0, 100), at: event.getTs() };
+  }
+  return null;
+}
+
+function shortTime(at: number): string {
+  const day = dayName(at);
+  return day === "Today" ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : day === "Yesterday" ? day : new Date(at).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+/** Sends a copy to another room. Attachments keep their encrypted file. */
+function forwardMessage(message: Record<string, unknown>): void {
+  const target = client;
+  if (!target) return;
+  const dialog = recoveryDialog("Forward to");
+  const list = element("div", "pick-list");
+  const feedback = element("p", "status");
+  for (const room of target.getRooms().filter((item) => item.getMyMembership() === "join" && item.hasEncryptionStateEvent() && item.maySendMessage()).sort((a, b) => b.getLastActiveTimestamp() - a.getLastActiveTimestamp())) {
+    const choice = element("button", "", roomTitle(room, currentSession?.userId));
+    choice.type = "button";
+    choice.addEventListener("click", async () => {
+      for (const button of list.querySelectorAll("button")) button.disabled = true;
+      const { msgtype, body, filename, file, info } = message;
+      const ttl = disappearingDuration(room.roomId);
+      try {
+        await requireKnownIdentities(target, room);
+        await target.sendMessage(room.roomId, { msgtype, body, ...(file ? { filename, file, info } : {}), ...(ttl ? { [customKey("expires_in_ms")]: ttl } : {}) } as unknown as RoomMessageEventContent);
+        dialog.close();
+        setStatus(`Forwarded to ${roomTitle(room, currentSession?.userId)}`);
+      } catch (error) { feedback.textContent = `Could not forward: ${errorMessage(error)}`; for (const button of list.querySelectorAll("button")) button.disabled = false; }
     });
-  }).sort((a, b) => b.timestamp - a.timestamp).slice(0, 50);
+    list.append(choice);
+  }
+  dialog.append(list, feedback);
+}
+
+/** Opens the chat with one person, or starts it. */
+function newChat(): void {
+  const target = client;
+  const session = currentSession;
+  if (!target || !session) return;
+  const dialog = recoveryDialog("New chat");
+  const form = element("form", "recovery-form");
+  const name = element("input");
+  name.placeholder = "Name or username";
+  name.ariaLabel = "Name or username";
+  name.autocapitalize = "off";
+  const list = element("div", "pick-list");
+  const feedback = element("p", "status");
+  const start = element("button", "primary", "Start chat");
+  start.type = "submit";
+  const open = async (value: string) => {
+    start.disabled = true;
+    try {
+      const userId = matrixUserId(value, session.userId);
+      if (userId === session.userId) throw new Error("Enter someone else's username.");
+      const existing = target.getRooms().find((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent() && !isCallRoom(room) && room.getJoinedMemberCount() + room.getInvitedMemberCount() === 2 && ["join", "invite"].includes(room.getMember(userId)?.membership ?? ""));
+      if (!existing) feedback.textContent = "Starting an encrypted chat…";
+      const known = existing ? true : await accountKnown(target, userId);
+      const roomId = existing?.roomId ?? (await createEncryptedRoom(target, [userId])).room_id;
+      if (!existing) await waitForEncryptedRoom(target, roomId);
+      if (client !== target) return;
+      dialog.close();
+      openRoomFromList(roomId);
+      if (!existing) setStatus(known ? "Chat started. They see it as an invitation." : unknownInvite);
+    } catch (error) { feedback.textContent = errorMessage(error); start.disabled = false; }
+  };
+  const contacts = callContacts();
+  const show = () => list.replaceChildren(...contacts.filter((person) => `${person.name} ${person.userId}`.toLocaleLowerCase().includes(name.value.trim().toLocaleLowerCase())).slice(0, 50).map((person) => {
+    const choice = element("button");
+    choice.type = "button";
+    choice.append(element("strong", "", person.name), element("small", "", person.userId));
+    choice.addEventListener("click", () => void open(person.userId));
+    return choice;
+  }));
+  name.addEventListener("input", show);
+  show();
+  form.append(name, list, feedback, start);
+  form.addEventListener("submit", (event) => { event.preventDefault(); if (name.value.trim()) void open(name.value); });
+  dialog.append(form);
+  name.focus();
+}
+
+function currentActivity(): Activity {
+  const result: Activity = { invites: [], live: [], missed: [], unread: [], captures: [], locked: false };
+  const target = client;
+  const ownId = currentSession?.userId;
+  if (!target || !ownId) return result;
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  for (const room of target.getRooms()) {
+    if (room.getMyMembership() === "invite") {
+      const invite = room.currentState.getStateEvents("m.room.member", ownId);
+      // Invitations arrive without a time, so the moment this device first saw it is kept.
+      const seenKey = accountRoomKey("invited", room.roomId);
+      const at = invite?.getTs() || Number(localStorage.getItem(seenKey)) || Date.now();
+      if (!localStorage.getItem(seenKey)) localStorage.setItem(seenKey, String(at));
+      result.invites.push({ room, inviterId: invite?.getSender() || "", at });
+    }
+    if (room.getMyMembership() !== "join") continue;
+    const cleared = roomClearTime(room.roomId);
+    if (usesGroupCalls(room) && room.hasEncryptionStateEvent() && groupCallPeople(target, room.roomId).length) result.live.push(room);
+    result.missed.push(...roomCalls(room, weekAgo).filter((call) => call.result === "missed"));
+    const muted = roomPushMuted(room);
+    const unread = unreadMessages(room, ownId);
+    if (unread && (!muted || unread.mentions)) result.unread.push(unread);
+    for (const event of room.getLiveTimeline().getEvents()) {
+      if (event.getTs() <= Math.max(cleared, weekAgo)) continue;
+      if (event.isDecryptionFailure()) result.locked ||= recoveryState === "restore";
+      else if (event.isEncrypted() && event.getSender() !== ownId && flag(event.getOriginalContent(), "screenshot") === true) result.captures.push({ room, senderId: event.getSender() || "", at: event.getTs(), kind: flag(event.getOriginalContent(), "capture_kind") });
+    }
+  }
+  for (const list of [result.invites, result.missed, result.unread, result.captures] as { at: number }[][]) list.sort((a, b) => b.at - a.at);
+  return result;
+}
+
+/** Things to act on always count; the rest only until the Alerts tab is opened. */
+function activityCount(activity: Activity): number {
+  const isNew = (item: { at: number }) => item.at > notificationsSeenAt;
+  return activity.invites.length + activity.live.length + activity.missed.filter(isNew).length + activity.unread.filter(isNew).length + activity.captures.filter(isNew).length;
+}
+
+/** A theme tried in Settings but not saved ends when Settings closes. */
+function dropThemePreview(): void {
+  const saved = localStorage.getItem(themeKey) || "system";
+  if (activeSection !== "settings" || themePreference === saved) return;
+  themePreference = saved;
+  applyTheme();
+}
+
+function openRoomFromList(roomId: string): void {
+  dropThemePreview();
+  activeSection = "chats";
+  activeRoomId = roomId;
+  markRoomRead(roomId);
+  renderApp();
+  void refreshRoomPresence(roomId);
+  void refreshRoomTrust(roomId);
+  askCaptureState();
+}
+
+type RowAction = { label: string; run: () => void; quiet?: boolean };
+function activityRow(sign: IconName | number, title: string, detail: string, at: number, open: (() => void) | null, actions: RowAction[] = [], tone = ""): HTMLElement {
+  const row = element("div", `activity-row${tone ? ` ${tone}` : ""}`);
+  const main = element(open ? "button" : "div", "activity-main");
+  if (open && main instanceof HTMLButtonElement) { main.type = "button"; main.addEventListener("click", open); }
+  const text = element("span", "activity-text");
+  text.append(element("strong", "", title), element("span", "", detail));
+  const badge = element("span", "activity-icon", typeof sign === "number" ? String(sign) : "");
+  if (typeof sign === "string") badge.append(icon(sign));
+  main.append(badge, text);
+  if (at) {
+    const time = element("time", "", timeAgo(at));
+    time.title = new Date(at).toLocaleString();
+    main.append(time);
+  }
+  row.append(main);
+  if (actions.length) {
+    const buttons = element("div", "activity-actions");
+    for (const { label, run, quiet } of actions) {
+      const button = element("button", quiet ? "text-button" : "primary", label);
+      button.type = "button";
+      button.addEventListener("click", () => { button.disabled = true; run(); });
+      buttons.append(button);
+    }
+    row.append(buttons);
+  }
+  return row;
+}
+
+function callBack(call: CallRecord): RowAction[] {
+  const members = call.room.getJoinedMemberCount();
+  return call.room.getMyMembership() === "join" && members > 1 && members <= maxGroupCallSize ? [{ label: call.people ? "Call group" : call.outgoing ? "Call again" : "Call back", run: () => { openRoomFromList(call.room.roomId); void callRoom(call.room, call.video); } }] : [];
+}
+
+function liveCallRows(activity: Activity): HTMLElement[] {
+  return activity.live.map((room) => activityRow("phone", `Group call in ${roomTitle(room, currentSession?.userId)}`, groupCallPeople(client!, room.roomId).map((id) => senderName(room, id)).join(", "), 0, () => openRoomFromList(room.roomId),
+    openCalls().length ? [] : [{ label: "Join", run: () => { openRoomFromList(room.roomId); showGroupRing(room, false); } }], "live"));
+}
+
+function activityPanel(activity: Activity): HTMLElement {
+  const panel = element("div", "section-panel activity-panel");
+  const ownId = currentSession!.userId;
+  const heading = element("div", "activity-heading");
+  heading.append(element("h1", "", "Alerts"));
+  panel.append(heading);
+  const place = (room: Room, personName = "") => { const title = roomTitle(room, ownId); return title === personName ? "" : ` · ${title}`; };
+  const section = (title: string, rows: HTMLElement[]) => { if (rows.length) panel.append(element("h2", "", title), ...rows); };
+  section("Happening now", liveCallRows(activity));
+  section("Invitations", activity.invites.map(({ room, inviterId, at }) => {
+    const known = client!.getRooms().some((item) => item.getMyMembership() === "join" && item.getMember(inviterId)?.membership === "join");
+    const name = senderName(room, inviterId);
+    const who = name === inviterId || name.includes(inviterId) ? inviterId : `${name} (${inviterId})`;
+    // Room names are encrypted, so an invitation usually cannot show one yet.
+    const roomName = room.currentState.getStateEvents("m.room.name", "")?.getContent().name;
+    return activityRow("envelope-simple", `${name} invited you to ${typeof roomName === "string" && roomName ? roomName : "a private room"}`, `${who} · ${known ? "Check with them if you did not expect this" : "You share no other room, so check it is really them"}`, at, null, [
+      { label: "Join", run: () => void client!.joinRoom(room.roomId).then(() => openRoomFromList(room.roomId), (error) => { setStatus(`Could not join: ${errorMessage(error)}`); renderApp(); }) },
+      { label: "Decline", quiet: true, run: () => void client!.leave(room.roomId).then(() => client!.forget(room.roomId)).then(() => { setStatus("Invitation declined"); renderApp(); }, (error) => { setStatus(`Could not decline: ${errorMessage(error)}`); renderApp(); }) },
+    ]);
+  }));
+  section("Missed calls", activity.missed.slice(0, 15).map((call) => {
+    const name = senderName(call.room, call.personId);
+    return activityRow("phone-x", name, `Missed ${call.people ? "group" : call.video ? "video" : "voice"} call${place(call.room, name)}`, call.at, () => openRoomFromList(call.room.roomId), callBack(call), "missed");
+  }));
+  section("Unread", activity.unread.map(({ room, count, mentions, senders, at }) => {
+    const names = senders.map((id) => senderName(room, id));
+    const from = names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
+    return activityRow(mentions ? "at" : Math.min(count, 99), roomTitle(room, ownId), `${mentions ? "You were mentioned · " : ""}${count} new ${count === 1 ? "message" : "messages"} from ${from}`, at, () => openRoomFromList(room.roomId));
+  }));
+  section("Screen captures", activity.captures.slice(0, 10).map(({ room, senderId, at, kind }) => activityRow("camera", senderName(room, senderId), `${captureText(captureKind(kind))}${place(room)}`, at, () => openRoomFromList(room.roomId))));
+  if (activity.unread.length) {
+    const read = element("button", "text-button", "Mark all read");
+    read.type = "button";
+    read.addEventListener("click", () => { read.disabled = true; for (const { room } of activity.unread) markRoomRead(room.roomId); setStatus("Everything is marked as read"); });
+    heading.append(read);
+  }
+  if (activity.locked) panel.append(element("p", "setting-feedback", "Some older activity needs your recovery key before this device can show it."));
+  if (!panel.querySelector(".activity-row")) panel.append(element("p", "empty-list", "You're all caught up. Invitations, missed calls and unread rooms show here."));
+  return panel;
+}
+
+let onlyMissedCalls = false;
+
+const callRoomType = "org.anomychat.call";
+/** Rooms made for a call with people picked from several rooms. */
+function isCallRoom(room: Room): boolean {
+  return room.getType() === callRoomType;
+}
+function usesGroupCalls(room: Room): boolean {
+  return room.getJoinedMemberCount() > 2 || isCallRoom(room);
+}
+async function callRoom(room: Room, video: boolean): Promise<void> {
+  await (usesGroupCalls(room) ? enterGroupCall(room, video) : startCall(room.roomId, video));
+}
+
+/** Everyone this account shares an encrypted room with. An invitation rings only for people from a small shared room. */
+function callContacts(): { userId: string; name: string; rings: boolean }[] {
+  const people = new Map<string, { name: string; rings: boolean }>();
+  for (const room of client?.getRooms() ?? []) {
+    if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent()) continue;
+    for (const member of room.getJoinedMembers()) if (member.userId !== currentSession?.userId) people.set(member.userId, { name: senderName(room, member.userId), rings: isSmallRoom(room) || people.get(member.userId)?.rings === true });
+  }
+  return [...people].map(([userId, person]) => ({ userId, ...person })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Calls the picked people together, in the room they already share or a new one. */
+async function callPeople(userIds: string[], video: boolean): Promise<void> {
+  const target = client;
+  const ownId = currentSession?.userId;
+  if (!target || !ownId || !userIds.length) return;
+  if (openCalls().length) { setStatus("Finish the current call first."); return; }
+  const wanted = [ownId, ...userIds].sort().join(" ");
+  const membersOf = (room: Room) => [...room.getJoinedMembers(), ...room.getMembersWithMembership("invite")].map((member) => member.userId).sort().join(" ");
+  const shared = target.getRooms().filter((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent() && membersOf(room) === wanted)
+    .sort((a, b) => b.getLastActiveTimestamp() - a.getLastActiveTimestamp())[0];
+  try {
+    let room: Room | null = shared ?? null;
+    if (!room) {
+      setStatus("Setting up the encrypted call…");
+      const { room_id: roomId } = await createEncryptedRoom(target, userIds, callRoomType);
+      room = await waitForEncryptedRoom(target, roomId);
+      const contacts = callContacts();
+      const names = userIds.map((id) => contacts.find((person) => person.userId === id)?.name ?? id);
+      await sendRoomMeta(target, room, { name: [target.getUserId() === ownId ? privatePersonName(ownId) || ownId.slice(1).split(":")[0] : "", ...names].filter(Boolean).join(", ").slice(0, 120) }).catch(() => {});
+    }
+    if (client !== target) return;
+    openRoomFromList(room.roomId);
+    await callRoom(room, video);
+  } catch (error) { setStatus(`Call failed: ${errorMessage(error)}`); }
+}
+
+/** Someone started a call and invited this account to it; joining the room is part of answering. */
+function showCallInvite(room: Room, wanted = false): void {
+  const target = client;
+  const ownId = currentSession?.userId;
+  const inviterId = ownId && room.currentState.getStateEvents("m.room.member", ownId)?.getSender();
+  if (!target || !inviterId || groupRing || openCalls().length) return;
+  // Only people from a small shared room can make this ring; others show as a normal invitation.
+  if (!callContacts().some((person) => person.userId === inviterId && person.rings) || (!wanted && !mayRing(room.roomId))) return;
+  const dialog = recoveryDialog(`${senderName(room, inviterId)} is calling`, false);
+  dialog.classList.add("group-ring");
+  const feedback = element("p", "", `Group call · started by ${inviterId}`);
+  dialog.append(feedback);
+  const actions = element("div", "group-ring-actions");
+  const timeout = setTimeout(() => dialog.close(), 45_000);
+  let dismissed = false;
+  for (const [label, video] of [["Join with voice", false], ["Join with video", true]] as const) {
+    const join = element("button", "primary", label);
+    join.type = "button";
+    join.addEventListener("click", async () => {
+      joining = true;
+      clearTimeout(timeout);
+      stopRingtone();
+      stopNativeRinging();
+      for (const button of actions.querySelectorAll("button")) button.disabled = true;
+      feedback.textContent = "Joining…";
+      try {
+        await target.joinRoom(room.roomId);
+        const joined = await waitForEncryptedRoom(target, room.roomId);
+        for (const end = Date.now() + 10_000; Date.now() < end && !dismissed && !groupCallPeople(target, room.roomId).length;) await new Promise((resolve) => setTimeout(resolve, 250));
+        if (dismissed || client !== target) return;
+        dialog.close();
+        openRoomFromList(room.roomId);
+        if (groupCallPeople(target, room.roomId).length) await enterGroupCall(joined, video);
+        else setStatus("The group call ended.");
+      } catch (error) { dialog.close(); setStatus(`Could not join: ${errorMessage(error)}`); }
+    });
+    actions.append(join);
+  }
+  const later = element("button", "text-button", "Not now");
+  later.type = "button";
+  later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); });
+  dialog.append(actions, later);
+  let joining = false;
+  const ring = () => { if (!joining && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  document.addEventListener("visibilitychange", ring);
+  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
+  groupRing = { roomId: room.roomId, refresh: () => {}, close: () => dialog.close() };
+  ring();
+}
+
+function roomCalls(room: Room, since = 0): CallRecord[] {
+  const ownId = currentSession!.userId;
+  const from = Math.max(since, roomClearTime(room.roomId));
+  return [...callLog(room, ownId, from), ...groupCallLog(room, ownId, from)].sort((a, b) => b.at - a.at);
+}
+
+function callSign(call: CallRecord): IconName {
+  return call.outgoing ? "phone-outgoing" : call.result === "missed" ? "phone-x" : "phone-incoming";
+}
+
+function callSummary(call: CallRecord): string {
+  const kind = call.people ? "Group" : call.video ? "Video" : "Voice";
+  if (call.result === "answered") return `${kind} · ${call.length === undefined ? "Answered" : callTime(call.length)}`;
+  return `${kind} · ${call.result === "missed" ? "Missed" : call.result === "declined" ? "Declined" : call.result === "no-answer" ? "No answer" : call.people ? "In progress" : "Ringing"}`;
+}
+
+/** One line in the chat for a whole call, with a button to call again. */
+function callEntry(call: CallRecord): HTMLElement {
+  const entry = element("div", `call-entry${call.result === "missed" ? " missed" : ""}`);
+  const time = new Date(call.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const text = element("span", "", `${callSummary(call)}${call.outgoing ? "" : ` · ${senderName(call.room, call.personId)}`} · ${time}`);
+  if (call.people) text.title = `Joined: ${call.people.map((id) => senderName(call.room, id)).join(", ")}`;
+  withIcon(text, callSign(call));
+  entry.append(text);
+  if (call.result === "ringing" || openCalls().length) return entry;
+  for (const { label, run } of callBack(call)) {
+    const again = element("button", "call-again", label);
+    again.type = "button";
+    again.addEventListener("click", () => { again.disabled = true; run(); });
+    entry.append(again);
+  }
+  return entry;
+}
+
+/** Voice and video buttons, for a person or a small group. */
+function callButtons(room: Room): HTMLElement {
+  const buttons = element("div", "activity-actions");
+  const members = room.getJoinedMemberCount();
+  if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent() || members < 2 || members > maxGroupCallSize) return buttons;
+  for (const [label, video] of [["Voice call", false], ["Video call", true]] as const) {
+    const button = element("button", "call-icon-button");
+    button.append(icon(video ? "video-camera" : "phone"));
+    button.type = "button";
+    button.ariaLabel = button.title = label;
+    button.addEventListener("click", () => {
+      for (const dialog of document.querySelectorAll<HTMLDialogElement>("dialog.calls-dialog")) dialog.close();
+      openRoomFromList(room.roomId);
+      void callRoom(room, video);
+    });
+    buttons.append(button);
+  }
+  return buttons;
+}
+
+function callName(room: Room, call?: CallRecord): string {
+  const ownId = currentSession!.userId;
+  const other = room.getJoinedMemberCount() === 2 ? room.getJoinedMembers().find((member) => member.userId !== ownId)?.userId : undefined;
+  if (call?.people) return roomTitle(room, ownId);
+  const person = call?.personId || other;
+  return person ? senderName(room, person) : roomTitle(room, ownId);
+}
+
+/** Every call with this person or group, with times, lengths and who joined. */
+function showCallDetails(room: Room, name: string): void {
+  const dialog = recoveryDialog(name);
+  dialog.classList.add("calls-dialog");
+  const calls = roomCalls(room);
+  const answered = calls.filter((call) => call.result === "answered");
+  const total = answered.reduce((sum, call) => sum + (call.length ?? 0), 0);
+  const title = roomTitle(room, currentSession?.userId);
+  dialog.append(element("p", "muted", [title === name ? "" : title, `${calls.length} ${calls.length === 1 ? "call" : "calls"}`, `${calls.filter((call) => call.result === "missed").length} missed`, total ? `${callTime(total)} talked` : ""].filter(Boolean).join(" · ")));
+  const list = element("div", "call-details");
+  for (const call of calls.slice(0, 50)) {
+    const row = element("div", `call-detail${call.result === "missed" ? " missed" : ""}`);
+    const when = new Date(call.at).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    row.append(withIcon(element("strong", "", `${call.outgoing ? "Outgoing" : "Incoming"} · ${callSummary(call)}`), callSign(call)), element("time", "", when));
+    if (call.people) row.append(element("span", "", `Started by ${senderName(room, call.personId)} · Joined: ${call.people.map((id) => senderName(room, id)).join(", ")}`));
+    list.append(row);
+  }
+  const chat = element("button", "text-button", "Open chat");
+  chat.type = "button";
+  chat.addEventListener("click", () => { dialog.close(); openRoomFromList(room.roomId); });
+  const actions = callButtons(room);
+  actions.prepend(chat);
+  dialog.append(list, actions);
+}
+
+function showNewCall(): void {
+  const dialog = recoveryDialog("New call");
+  dialog.classList.add("calls-dialog");
+  const contacts = callContacts();
+  if (!contacts.length) { dialog.append(element("p", "", "Create a room and invite someone first. Then you can call them here.")); return; }
+  const most = maxGroupCallSize - 1;
+  const picked = new Set<string>();
+  const hint = element("p", "muted");
+  const search = element("input", "call-search");
+  search.type = "search";
+  search.placeholder = "Search people";
+  search.ariaLabel = "Search people";
+  search.hidden = contacts.length < 8;
+  const list = element("div", "call-people");
+  const actions = element("div", "activity-actions");
+  const start = (["Voice call", "Video call"] as const).map((label, index) => {
+    const button = element("button", "primary", label);
+    button.type = "button";
+    button.addEventListener("click", () => { dialog.close(); void callPeople([...picked], index === 1); });
+    return button;
+  });
+  const update = () => {
+    hint.textContent = !picked.size ? `Pick one person, or up to ${most} from any of your rooms.` : picked.size === 1 ? "1 person picked" : `${picked.size} people picked`;
+    for (const button of start) button.disabled = !picked.size;
+    for (const box of list.querySelectorAll<HTMLInputElement>("input")) box.disabled = !box.checked && picked.size >= most;
+  };
+  for (const { userId, name, rings } of contacts) {
+    const row = element("label", "call-person");
+    const box = element("input");
+    box.type = "checkbox";
+    box.addEventListener("change", () => { if (box.checked) picked.add(userId); else picked.delete(userId); update(); });
+    const text = element("span", "activity-text");
+    text.append(element("strong", "", name), element("span", "", rings ? presenceLabel(userId) : "Gets an invitation without ringing in a new call"));
+    row.append(box, text);
+    row.dataset.search = `${name} ${userId}`.toLocaleLowerCase();
+    list.append(row);
+  }
+  search.addEventListener("input", () => { for (const row of list.children) (row as HTMLElement).hidden = !(row as HTMLElement).dataset.search!.includes(search.value.trim().toLocaleLowerCase()); });
+  actions.append(...start);
+  dialog.append(hint, search, list, actions);
+  update();
+}
+
+function callsPanel(activity: Activity): HTMLElement {
+  const panel = element("div", "section-panel activity-panel");
+  const heading = element("div", "activity-heading");
+  const create = element("button", "primary", "New call");
+  create.type = "button";
+  create.addEventListener("click", showNewCall);
+  heading.append(element("h1", "", "Calls"), create);
+  panel.append(heading);
+  const calls = client!.getRooms().filter((room) => room.getMyMembership() === "join").flatMap((room) => roomCalls(room)).sort((a, b) => b.at - a.at).slice(0, 200);
+  const missed = calls.filter((call) => call.result === "missed").length;
+  const filter = element("div", "call-filter");
+  for (const [label, value] of [["All", false], [`Missed${missed ? ` (${missed})` : ""}`, true]] as const) {
+    const button = element("button", onlyMissedCalls === value ? "selected" : "", label);
+    button.type = "button";
+    button.ariaPressed = String(onlyMissedCalls === value);
+    button.addEventListener("click", () => { onlyMissedCalls = value; renderApp(); });
+    filter.append(button);
+  }
+  panel.append(filter, ...liveCallRows(activity));
+  let day = "";
+  for (const group of groupCalls(onlyMissedCalls ? calls.filter((call) => call.result === "missed") : calls)) {
+    const call = group[0];
+    if (dayName(call.at) !== day) { day = dayName(call.at); panel.append(element("h2", "", day)); }
+    const name = callName(call.room, call);
+    const title = roomTitle(call.room, currentSession?.userId);
+    const detail = [callSummary(call), call.people ? `${call.people.length} joined` : title === name ? "" : title].filter(Boolean).join(" · ");
+    const row = activityRow(callSign(call), group.length > 1 ? `${name} (${group.length})` : name, detail, 0, () => showCallDetails(call.room, call.people ? name : callName(call.room)), [], call.result === "missed" ? "missed" : "");
+    const time = element("time", "", new Date(call.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+    time.title = new Date(call.at).toLocaleString();
+    row.querySelector(".activity-main")!.append(time);
+    row.append(callButtons(call.room));
+    panel.append(row);
+  }
+  if (!day) panel.append(element("p", "empty-list", onlyMissedCalls ? "No missed calls." : "No calls yet. Tap New call to start one."));
+  return panel;
 }
 
 function renderApp(): void {
@@ -1903,31 +3212,30 @@ function renderApp(): void {
   const previousLatestMessageTs = Math.max(0, ...previousMessages.map((item) => Number(item.dataset.eventTs) || 0));
   const previousDistanceFromBottom = previousTimeline ? previousTimeline.scrollHeight - previousTimeline.scrollTop - previousTimeline.clientHeight : 0;
   const wasComposing = document.activeElement?.getAttribute("aria-label") === "Message";
-  root!.replaceChildren();
+  // While typing, keep the live composer and update everything around it.
+  const liveComposer = wasComposing ? root!.querySelector<HTMLFormElement>(".composer") : null;
+  const keepComposer = Boolean(liveComposer && activeSection === "chats" && liveComposer.dataset.roomId === activeRoomId);
+  if (!keepComposer) root!.replaceChildren();
   const app = element("main", `app-shell section-${activeSection}${activeRoomId && activeSection === "chats" ? " has-room" : ""}`);
   const nav = element("nav", "app-nav");
   nav.ariaLabel = "Main navigation";
-  const activity = activityNotifications();
+  const activity = currentActivity();
   if (activeSection === "notifications" && !document.hidden) {
     notificationsSeenAt = Date.now();
     localStorage.setItem(notificationsSeenKey(currentSession.userId), String(notificationsSeenAt));
   }
-  const unseen = activity.filter((item) => item.timestamp > notificationsSeenAt).length;
-  for (const [section, icon, label] of [["chats", "", "Rooms"], ["notifications", "", "Alerts"], ["calls", "☎", "Calls"], ["settings", "⚙", "Settings"]] as const) {
+  const unseen = activityCount(activity);
+  for (const [section, sign, label] of [["chats", "chat-circle-dots", "Rooms"], ["notifications", "bell", "Alerts"], ["calls", "phone", "Calls"], ["settings", "gear-six", "Settings"]] as const) {
     const button = element("button", `nav-item${activeSection === section ? " active" : ""}`);
     button.type = "button";
     button.ariaLabel = label;
     if (activeSection === section) button.setAttribute("aria-current", "page");
-    const navIcon = element("span", "nav-icon", icon);
-    if (section === "chats") navIcon.append(roomsIcon());
-    if (section === "notifications") navIcon.append(alertsIcon());
+    const navIcon = element("span", "nav-icon");
+    navIcon.append(icon(activeSection === section ? `${sign}-fill` : sign));
     button.append(navIcon, element("span", "nav-label", label));
     if (section === "notifications" && unseen) button.append(element("span", "nav-badge", String(Math.min(unseen, 99))));
     button.addEventListener("click", () => {
-      if (activeSection === "settings" && section !== "settings" && themePreference !== (localStorage.getItem(themeKey) || "system")) {
-        themePreference = localStorage.getItem(themeKey) || "system";
-        applyTheme();
-      }
+      if (section !== "settings") dropThemePreview();
       activeSection = section;
       if (section === "notifications") {
         notificationsSeenAt = Date.now();
@@ -1957,12 +3265,16 @@ function renderApp(): void {
   topBar.append(brand, user);
   const logout = element("button", "text-button", "Sign out");
   logout.type = "button";
-  logout.addEventListener("click", () => void signOut());
-  const recovery = element("button", "recovery-button", recoveryState === "setup" ? "Set up recovery key" : recoveryState === "restore" ? "Restore messages and profile photo" : recoveryState === "ready" ? "✓ Key backup enabled" : "Checking key backup…");
+  logout.addEventListener("click", () => void confirmSignOut());
+  const recovery = element("button", "recovery-button", recoveryState === "setup" ? "Set up recovery key" : recoveryState === "restore" ? "Restore messages and profile photo" : recoveryState === "ready" ? "Key backup enabled" : "Checking key backup…");
   recovery.type = "button";
   recovery.disabled = recoveryState === "checking" || recoveryState === "ready";
-  if (recoveryState === "setup") recovery.addEventListener("click", recoverySetupOptions);
-  if (recoveryState === "restore") recovery.addEventListener("click", requestRecoveryKey);
+  if (recoveryState === "setup") recovery.addEventListener("click", () => recoverySetupOptions());
+  if (recoveryState === "restore") recovery.addEventListener("click", () => requestRecoveryKey());
+  const lostKey = element("button", "recovery-button", recoveryState === "ready" ? "Make a new recovery key" : "Lost your recovery key?");
+  lostKey.type = "button";
+  lostKey.hidden = recoveryState !== "ready" && recoveryState !== "restore";
+  lostKey.addEventListener("click", () => void lostRecoveryKey());
   const alerts = element("button", "recovery-button", "Alerts while app is open: off");
   alerts.type = "button";
   if ("Notification" in window) {
@@ -1975,6 +3287,25 @@ function renderApp(): void {
       renderApp();
     });
   } else alerts.disabled = true;
+  const shareTyping = localStorage.getItem(typingShareKey) !== "off";
+  const appLock = element("button", "recovery-button", "Lock app: checking…");
+  appLock.type = "button";
+  appLock.hidden = !onAndroid;
+  if (onAndroid) {
+    const showLock = (state: { on: boolean; available: boolean }) => {
+      appLock.textContent = !state.available ? "Lock app: set a screen lock on this phone first" : state.on ? "Lock app with fingerprint or PIN: on" : "Lock app with fingerprint or PIN: off";
+      appLock.disabled = !state.available;
+      appLock.onclick = () => void setLock(!state.on).then(showLock, (error) => setStatus(errorMessage(error)));
+    };
+    void lockState().then(showLock, () => { appLock.hidden = true; });
+  }
+  const typingToggle = element("button", "recovery-button", shareTyping ? "Show when I'm typing: on" : "Show when I'm typing: off");
+  typingToggle.type = "button";
+  typingToggle.title = "Typing status passes through the server unencrypted";
+  typingToggle.addEventListener("click", () => {
+    if (shareTyping) localStorage.setItem(typingShareKey, "off"); else localStorage.removeItem(typingShareKey);
+    renderApp();
+  });
   const pushAvailable = nativePushAvailable() || webPushAvailable();
   const pushEnabled = nativePushAvailable() ? nativePushEnabled(currentSession.userId) : webPushEnabled(currentSession.userId);
   const backgroundPush = element("button", "recovery-button", pushEnabled ? "Disable background push" : "Enable background push");
@@ -1987,8 +3318,8 @@ function renderApp(): void {
     try {
       if (!pushAvailable) throw new Error("Alerts are unavailable in this app session. Open the installed Android app or an HTTPS browser that supports push.");
       if (nativePushAvailable()) {
-        if (nativePushEnabled(owner)) { await disableNativePush(target, owner); pushFeedbackText = "Background push disabled on this device."; }
-        else { await enableNativePush(target, owner, brandName); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
+        if (nativePushEnabled(owner)) { await disableNativePush(target, owner); setNativePushOptOut(owner, true); pushFeedbackText = "Background push disabled on this device."; }
+        else { await enableNativePush(target, owner, brandName); setNativePushOptOut(owner, false); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
       } else if (webPushEnabled(owner)) { await disableWebPush(target, owner); pushFeedbackText = "Background push disabled on this device."; }
       else { await enableWebPush(target, owner, brandName); pushFeedbackText = "Background push enabled. Send a test alert to check your phone."; }
     } catch (error) { pushFeedbackText = `Push setup failed: ${errorMessage(error)}`; }
@@ -2007,13 +3338,24 @@ function renderApp(): void {
     catch (error) { pushFeedbackText = `Test alert failed: ${errorMessage(error)}`; }
     if (client === target) renderApp();
   });
+  const fullScreen = element("button", "recovery-button", "Allow full-screen calls");
+  fullScreen.type = "button";
+  fullScreen.hidden = true;
+  fullScreen.addEventListener("click", () => void openFullScreenSettings());
+  if (activeSection === "settings") void fullScreenCallsBlocked().then((blocked) => { fullScreen.hidden = !blocked; }).catch(() => {});
   const header = element("div", "section-header");
   header.append(element("h2", "", "Rooms"));
-  const create = element("button", "icon-button", "+");
+  const chat = element("button", "icon-button");
+  chat.append(icon("user-plus"));
+  chat.type = "button";
+  chat.ariaLabel = chat.title = "New chat";
+  chat.addEventListener("click", newChat);
+  const create = element("button", "icon-button");
+  create.append(icon("plus"));
   create.type = "button";
   create.title = "Create encrypted room";
   create.addEventListener("click", roomForm);
-  header.append(create);
+  header.append(chat, create);
   const search = element("input", "room-search");
   search.type = "search";
   search.placeholder = "Search rooms";
@@ -2026,27 +3368,7 @@ function renderApp(): void {
     }
   });
   const roomList = element("nav", "room-list");
-  const rooms = client.getRooms()
-    .filter((room) => room.getMyMembership() === "join" || room.getMyMembership() === "invite")
-    .sort((a, b) => Number(pinnedRoomIds.includes(b.roomId)) - Number(pinnedRoomIds.includes(a.roomId)) || b.getLastActiveTimestamp() - a.getLastActiveTimestamp());
-  for (const room of rooms) {
-    const row = element("button", `room-row${room.roomId === activeRoomId ? " selected" : ""}`);
-    row.type = "button";
-    row.dataset.roomName = room.name.toLocaleLowerCase();
-    row.hidden = !row.dataset.roomName.includes(roomSearch.toLocaleLowerCase());
-    const selfId = currentSession.userId;
-    const peer = room.getJoinedMemberCount() === 2 ? room.getJoinedMembers().find((member) => member.userId !== selfId)?.userId : undefined;
-    row.append(roomAvatar(room, peer));
-    const text = element("span", "room-text");
-    const unread = room.getUnreadNotificationCount() || 0;
-    const category = roomType(room) === "province" ? "Province channel" : roomType(room) === "announcements" ? "Announcements" : "Encrypted room";
-    text.append(element("strong", "", room.name), element("small", "", room.getMyMembership() === "invite" ? "Invitation" : unread ? `${unread} unread · ${category}` : room.hasEncryptionStateEvent() ? category : "Unencrypted room"));
-    row.append(text);
-    if (pinnedRoomIds.includes(room.roomId)) row.append(element("span", "room-pin", "📌"));
-    row.addEventListener("click", () => { activeRoomId = room.roomId; markRoomRead(room.roomId); renderApp(); void refreshRoomPresence(room.roomId); void refreshRoomTrust(room.roomId); });
-    roomList.append(row);
-  }
-  if (rooms.length === 0) roomList.append(element("p", "empty-list", "No rooms yet. Create an encrypted room to begin."));
+  fillRoomList(roomList);
   sidebar.append(topBar, header, search, roomList);
 
   const content = element("section", "conversation");
@@ -2082,8 +3404,7 @@ function renderApp(): void {
       if (!target) return;
       saveName.disabled = true;
       try {
-        await target.setDisplayName(name);
-        target.getUser(currentSession!.userId)?.setDisplayName(name);
+        await sendOwnName(target, name);
         ownDisplayName = name;
         displayNameDraft = null;
         setStatus("Display name saved. Username unchanged.");
@@ -2107,7 +3428,7 @@ function renderApp(): void {
       const file = profileInput.files?.[0];
       profileInput.value = "";
       if (!file) return;
-      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > maxPictureBytes) {
         setStatus("Choose a PNG, JPEG, or WebP picture smaller than 5 MB.");
         return;
       }
@@ -2132,11 +3453,15 @@ function renderApp(): void {
     const devices = element("button", "recovery-button", "View registered devices");
     devices.type = "button";
     devices.addEventListener("click", () => void showDevices());
+    const updates = element("button", "recovery-button", "Check for app updates");
+    updates.type = "button";
+    updates.hidden = !updatesAvailable();
+    updates.addEventListener("click", () => void offerUpdate(true));
     profile.append(profileInput, chooseProfile, saveProfile, element("p", "", canSaveProfile
       ? "The photo is encrypted and shared with members of your current rooms."
-      : "Create or join an encrypted room before saving a profile picture."), devices, logout);
+      : "Create or join an encrypted room before saving a profile picture."), devices, updates, logout);
     const passwordCard = element("section", "settings-card");
-    passwordCard.append(element("h2", "", "Change password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
+    passwordCard.append(withIcon(element("h2", "", "Change password"), "password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
     const passwordForm = element("form", "display-name-form");
     const passwordFields: HTMLInputElement[] = [];
     for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
@@ -2168,7 +3493,7 @@ function renderApp(): void {
     });
     passwordCard.append(passwordForm);
     const appearance = element("section", "settings-card");
-    appearance.append(element("h2", "", "Appearance"), element("p", "", "Choose how the app looks on this device."));
+    appearance.append(withIcon(element("h2", "", "Appearance"), "palette"), element("p", "", "Choose how the app looks on this device."));
     const themeSelect = element("select", "theme-select");
     themeSelect.ariaLabel = "Theme";
     for (const [value, label] of [["system", "Use device setting"], ["light", "Light"], ["dark", "Dark"]]) {
@@ -2184,7 +3509,7 @@ function renderApp(): void {
     saveTheme.addEventListener("click", () => { localStorage.setItem(themeKey, themePreference); themeFeedback.textContent = "Appearance saved on this device."; });
     appearance.append(themeSelect, saveTheme, themeFeedback);
     const privacy = element("section", "settings-card");
-    privacy.append(element("h2", "", "Privacy & recovery"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), recovery);
+    privacy.append(withIcon(element("h2", "", "Privacy & recovery"), "shield-check"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), appLock, recovery, lostKey);
     const notificationSettings = element("section", "settings-card");
     const ringtone = element("button", "recovery-button", ringtoneEnabled() ? "Incoming call ringtone: on" : "Incoming call ringtone: off");
     ringtone.type = "button";
@@ -2192,60 +3517,42 @@ function renderApp(): void {
     const testRingtone = element("button", "text-button", "Test ringtone");
     testRingtone.type = "button";
     testRingtone.addEventListener("click", async () => {
-      if (activeCall) return;
+      if (openCalls().length) return;
       testRingtone.disabled = true;
       if (!ringtoneEnabled()) { setStatus("Turn on the incoming call ringtone first."); testRingtone.disabled = false; return; }
       const started = await startRingtone();
       if (!started) { setStatus("Browser audio is blocked. Tap Test ringtone again after interacting with the page."); testRingtone.disabled = false; return; }
       setTimeout(() => { stopRingtone(); testRingtone.disabled = false; }, 4800);
     });
-    notificationSettings.append(element("h2", "", "Notifications"), element("p", "", "Background push sends a generic alert without message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone);
+    notificationSettings.append(withIcon(element("h2", "", "Notifications"), "bell"), element("p", "", "Alerts never contain message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, fullScreen, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone, typingToggle);
     if (!pushAvailable) notificationSettings.append(element("p", "setting-feedback", "Background push needs the HTTPS website in a supported browser."));
     const about = element("section", "settings-card");
     const aboutName = element("h2", "", brandName);
     aboutName.dataset.brandName = "";
-    about.append(aboutName, element("p", "", "App name and accent color are set in the local admin panel."));
+    const credit = element("p", "", "Made by Sukh Randhawa · ");
+    const creditLink = element("a", "", "techydezires.com");
+    creditLink.href = "https://techydezires.com";
+    creditLink.target = "_blank";
+    creditLink.rel = "noopener noreferrer";
+    credit.append(creditLink);
+    about.append(aboutName, element("p", "", "App name and accent color are set in the local admin panel."), credit);
     panel.append(profile, passwordCard, appearance, notificationSettings, privacy, about);
     content.append(panel);
   } else if (activeSection === "notifications") {
-    const panel = element("div", "section-panel");
-    panel.append(element("p", "eyebrow", "ACTIVITY"), element("h1", "", "Notifications"), element("p", "muted", "Recent messages, mentions, invitations, and calls. Message text stays in encrypted rooms."));
-    if (activity.some((item) => item.title === "Encrypted activity")) panel.append(element("p", "setting-feedback", "Some older activity needs your Matrix recovery key before this device can identify it."));
-    if (!activity.length) panel.append(element("p", "empty-list", "No recent activity."));
-    for (const item of activity) {
-      const row = element("button", "notification-row");
-      row.type = "button";
-      row.append(element("strong", "", item.title), element("span", "", item.detail), element("small", "", new Date(item.timestamp).toLocaleString()));
-      row.addEventListener("click", () => { activeSection = "chats"; activeRoomId = item.roomId; markRoomRead(item.roomId); renderApp(); void refreshRoomPresence(item.roomId); void refreshRoomTrust(item.roomId); });
-      panel.append(row);
-    }
-    content.append(panel);
+    content.append(activityPanel(activity));
   } else if (activeSection === "calls") {
-    const panel = element("div", "section-panel");
-    panel.append(element("p", "eyebrow", "CONNECTIONS"), element("h1", "", "Calls"), element("p", "muted", "Voice and video calls from your encrypted rooms."));
-    const calls = client.getRooms().flatMap((item) => item.getLiveTimeline().getEvents()
-      .filter((event) => event.isEncrypted() && event.getType() === "m.call.invite")
-      .map((event) => ({ room: item, event }))).sort((a, b) => b.event.getTs() - a.event.getTs());
-    if (!calls.length) panel.append(element("p", "empty-list", "No recent calls."));
-    for (const { room: callRoom, event } of calls) {
-      const sdp = event.getContent().offer?.sdp;
-      const isVideo = typeof sdp === "string" && /^m=video\s+(?!0(?:\s|$))/m.test(sdp);
-      const row = element("button", "call-history-row");
-      row.type = "button";
-      const historyIcon = element("span", "history-icon", isVideo ? "" : "☎");
-      if (isVideo) historyIcon.append(videoCameraIcon());
-      row.append(historyIcon, element("span", "", `${callRoom.name} · ${isVideo ? "Video" : "Voice"} call`), element("small", "", new Date(event.getTs()).toLocaleString()));
-      row.addEventListener("click", () => { activeSection = "chats"; activeRoomId = callRoom.roomId; renderApp(); void refreshRoomPresence(callRoom.roomId); void refreshRoomTrust(callRoom.roomId); });
-      panel.append(row);
-    }
-    content.append(panel);
+    content.append(callsPanel(activity));
   } else if (!room) {
     const empty = element("div", "welcome");
-    empty.append(element("div", "welcome-icon", "✦"), element("h2", "", "Stay connected across the team"), element("p", "", "Choose a conversation or create an encrypted room."));
+    const welcome = element("div", "welcome-icon");
+    welcome.append(icon("chats-circle"));
+    empty.append(welcome, element("h2", "", "Stay connected across the team"), element("p", "", "Choose a conversation or create an encrypted room."));
     content.append(empty);
   } else {
     const top = element("header", "conversation-header");
-    const back = element("button", "back-button", "← Rooms");
+    const back = element("button", "back-button");
+    back.append(icon("caret-left"));
+    back.ariaLabel = back.title = "Back to rooms";
     back.type = "button";
     back.addEventListener("click", () => { activeRoomId = null; renderApp(); });
     const heading = element("div", "room-heading");
@@ -2258,13 +3565,30 @@ function renderApp(): void {
     const activity = room.getJoinedMemberCount() === 2 && other
       ? presenceLabel(other.userId)
       : `${membersOnline} of ${room.getJoinedMemberCount()} online`;
-    headingText.append(element("h2", "", room.name), element("small", "", `${room.hasEncryptionStateEvent() ? "🔒 " : ""}${activity}`));
+    const presence = element("small", "", activity);
+    if (room.hasEncryptionStateEvent()) withIcon(presence, "lock-simple-fill");
+    headingText.append(element("h2", "", roomTitle(room, currentSession.userId)), presence);
     heading.append(headingText);
     const roomActions = element("div", "room-actions");
+    if (room.getMyMembership() === "join") {
+      const searching = searchByRoom.has(room.roomId);
+      const searchToggle = element("button", "icon-button search-toggle");
+      searchToggle.append(icon(searching ? "x" : "magnifying-glass"));
+      searchToggle.type = "button";
+      searchToggle.ariaLabel = searching ? "Close search" : "Search this chat";
+      searchToggle.title = searchToggle.ariaLabel;
+      searchToggle.addEventListener("click", () => {
+        if (searching) searchByRoom.delete(room.roomId); else searchByRoom.set(room.roomId, "");
+        renderApp();
+        root?.querySelector<HTMLInputElement>("input[aria-label='Search messages']")?.focus();
+      });
+      roomActions.append(searchToggle);
+    }
     const more = element("details", "room-menu");
     more.open = openRoomMenu === room.roomId;
     more.addEventListener("toggle", () => { openRoomMenu = more.open ? room.roomId : null; });
-    const moreLabel = element("summary", "", "⋮");
+    const moreLabel = element("summary");
+    moreLabel.append(icon("dots-three-vertical"));
     moreLabel.ariaLabel = "More room options";
     moreLabel.title = "More room options";
     const menuItems = element("div", "room-menu-items");
@@ -2277,35 +3601,46 @@ function renderApp(): void {
         try { await client?.setRoomMutePushRule("global", room.roomId, !muted); setStatus(muted ? "Room alerts on" : "Room alerts muted"); renderApp(); }
         catch (error) { setStatus(`Could not change room alerts: ${errorMessage(error)}`); }
       });
-      menuItems.append(mute);
+      menuItems.append(withIcon(mute, muted ? "bell" : "bell-slash"));
       const pin = element("button", "text-button", pinnedRoomIds.includes(room.roomId) ? "Unpin room" : "Pin room");
       pin.type = "button";
       pin.addEventListener("click", () => void togglePinnedRoom(room.roomId));
-      menuItems.append(pin);
+      menuItems.append(withIcon(pin, "push-pin"));
       const starred = element("button", "text-button", "Starred messages");
       starred.type = "button";
       starred.addEventListener("click", () => void showStarredMessages(room.roomId));
-      menuItems.append(starred);
+      menuItems.append(withIcon(starred, "star"));
       const wallpaper = element("button", "text-button", "Change background");
       wallpaper.type = "button";
       wallpaper.addEventListener("click", () => showRoomWallpaper(room.roomId));
-      menuItems.append(wallpaper);
+      menuItems.append(withIcon(wallpaper, "image"));
       const invite = element("button", "text-button", "Invite");
       invite.type = "button";
       invite.addEventListener("click", () => inviteForm(room.roomId));
-      menuItems.append(invite);
+      menuItems.append(withIcon(invite, "user-plus"));
       const members = element("button", "text-button", "Room details");
       members.type = "button";
       members.addEventListener("click", () => roomDetails(room.roomId));
-      menuItems.append(members);
-      if (room.hasEncryptionStateEvent() && room.getJoinedMemberCount() === 2) {
+      menuItems.append(withIcon(members, "users-three"));
+      if (room.hasEncryptionStateEvent() && room.getJoinedMemberCount() === 2 && !usesGroupCalls(room)) {
         for (const [label, video] of [["Voice call", false], ["Video call", true]] as const) {
-          const callButton = element("button", "toolbar-call", video ? "" : "☎");
-          if (video) callButton.append(videoCameraIcon());
+          const callButton = element("button", "toolbar-call");
+          callButton.append(icon(video ? "video-camera" : "phone"));
           callButton.type = "button";
           callButton.ariaLabel = label;
           callButton.title = label;
           callButton.addEventListener("click", () => void startCall(room.roomId, video));
+          roomActions.append(callButton);
+        }
+      } else if (room.hasEncryptionStateEvent() && usesGroupCalls(room) && room.getJoinedMemberCount() <= maxGroupCallSize && client) {
+        const live = groupCallPeople(client, room.roomId).length > 0;
+        for (const [label, video] of (live ? [] : [["Group voice call", false], ["Group video call", true]]) as [string, boolean][]) {
+          const callButton = element("button", "toolbar-call");
+          callButton.append(icon(video ? "video-camera" : "phone"));
+          callButton.type = "button";
+          callButton.ariaLabel = label;
+          callButton.title = label;
+          callButton.addEventListener("click", () => void enterGroupCall(room, video));
           roomActions.append(callButton);
         }
       }
@@ -2314,19 +3649,28 @@ function renderApp(): void {
       const clear = element("button", "text-button", "Clear chat on this device");
       clear.type = "button";
       clear.addEventListener("click", () => void clearRoomChat(room.roomId));
-      menuItems.append(clear);
-      const screenshot = element("button", "text-button", "Log a screenshot I took");
-      screenshot.type = "button";
-      screenshot.addEventListener("click", () => void logScreenshot(room.roomId));
-      menuItems.append(screenshot);
+      menuItems.append(withIcon(clear, "broom"));
     }
-    const remove = element("button", "text-button menu-danger", "Delete room");
+    const remove = element("button", "text-button menu-danger", "Leave room");
     remove.type = "button";
     remove.addEventListener("click", () => void removeRoom(room.roomId));
-    menuItems.append(remove);
+    menuItems.append(withIcon(remove, "sign-out"));
     roomActions.append(more);
     top.append(heading, roomActions);
     content.append(top);
+    const inCallNow = client && room.getMyMembership() === "join" && room.hasEncryptionStateEvent() ? groupCallPeople(client, room.roomId) : [];
+    if (inCallNow.length && usesGroupCalls(room)) {
+      const bar = element("div", "group-call-bar");
+      bar.append(element("p", "", `In the call: ${inCallNow.map((id) => senderName(room, id)).join(", ")}`));
+      for (const [label, video] of [["Join with voice", false], ["Join with video", true]] as const) {
+        const join = element("button", "live-call", video ? "Video" : "Voice");
+        join.type = "button";
+        join.ariaLabel = join.title = label;
+        join.addEventListener("click", () => void enterGroupCall(room, video));
+        bar.append(join);
+      }
+      content.append(bar);
+    }
     if (room.getMyMembership() === "invite") {
       const invite = element("div", "invite-panel");
       invite.append(element("p", "", "You have been invited to this room."));
@@ -2340,6 +3684,19 @@ function renderApp(): void {
     } else if (!room.hasEncryptionStateEvent()) {
       content.append(element("div", "warning", "This room is not encrypted. Messaging is disabled here."));
     } else {
+      for (const userId of changedMembers.get(room.roomId) || []) {
+        const warning = element("div", "warning trust-warning");
+        warning.append(element("strong", "", `Security identity changed: ${senderName(room, userId)}`), element("span", "", `${userId} reset their encryption, or someone else is signed in as them. Sending is paused. Ask them in person or by phone before you accept.`));
+        const accept = element("button", "text-button", "Accept new identity");
+        accept.type = "button";
+        accept.addEventListener("click", async () => {
+          if (!client || !await confirmAction("Accept new identity?", `Accept only if ${userId} told you directly that they reset their encryption. They will be able to read new messages.`, "Accept")) return;
+          try { await acceptIdentity(client, userId); await refreshRoomTrust(room.roomId); scheduleTrustRefresh(); }
+          catch (error) { setStatus(`Could not accept: ${errorMessage(error)}`); }
+        });
+        warning.append(accept);
+        content.append(warning);
+      }
       const unverified = unverifiedMembers.get(room.roomId) || [];
       if (unverified.length) {
         const warning = element("div", "warning trust-warning");
@@ -2370,16 +3727,69 @@ function renderApp(): void {
         });
         timeline.append(earlier);
       }
+      const loaded = room.getLiveTimeline().getEvents();
+      const byId = new Map(loaded.map((item) => [item.getId(), item]));
+      const edits = new Map<string, MatrixEvent>();
+      const reactions = new Map<string, Map<string, MatrixEvent[]>>();
+      for (const item of loaded) {
+        if (!readable(item)) continue;
+        if (item.getType() === reactionType) {
+          const { event_id: targetId, key } = item.getOriginalContent() as { event_id?: unknown; key?: unknown };
+          if (typeof targetId !== "string" || typeof key !== "string" || !quickReactions.includes(key)) continue;
+          const keys = reactions.get(targetId) || new Map<string, MatrixEvent[]>();
+          const list = keys.get(key) || [];
+          if (!list.some((other) => other.getSender() === item.getSender())) list.push(item);
+          keys.set(key, list);
+          reactions.set(targetId, keys);
+          continue;
+        }
+        const relation = item.getRelation();
+        if (!relation?.event_id) continue;
+        if (item.getType() === "m.room.message" && relation.rel_type === "m.replace" && item.status !== EventStatus.NOT_SENT) {
+          // Only the original sender can edit.
+          if (byId.get(relation.event_id)?.getSender() !== item.getSender()) continue;
+          const latest = edits.get(relation.event_id);
+          if (!latest || latest.getTs() < item.getTs()) edits.set(relation.event_id, item);
+        }
+      }
+      const shownContent = (item: MatrixEvent) => {
+        const edit = edits.get(item.getId() || "");
+        const replaced = edit?.getOriginalContent()["m.new_content"];
+        return replaced && typeof replaced === "object" ? replaced as Record<string, unknown> : item.getOriginalContent();
+      };
+      const query = searchByRoom.get(room.roomId);
+      if (query !== undefined) {
+        const bar = element("div", "chat-search");
+        const field = element("input");
+        field.type = "search";
+        field.placeholder = "Search loaded messages";
+        field.ariaLabel = "Search messages";
+        field.value = query;
+        field.addEventListener("input", () => { searchByRoom.set(room.roomId, field.value); renderApp(); const again = root?.querySelector<HTMLInputElement>("input[aria-label='Search messages']"); again?.focus(); again?.setSelectionRange(field.value.length, field.value.length); });
+        bar.append(field);
+        content.append(bar);
+      }
       const callEvents = new Set(["m.call.invite", "m.call.hangup", "m.call.reject"]);
-      const messages = room.getLiveTimeline().getEvents().filter((event) => event.getTs() > clearedAt && !event.isRedacted() && event.isEncrypted() && (event.getType() === "m.room.message" || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
+      const directCalls = callLog(room, currentSession.userId, clearedAt);
+      const groupCallsLeft = query?.trim() ? [] : groupCallLog(room, currentSession.userId, clearedAt).reverse();
+      const addGroupCallsBefore = (at: number) => { while (groupCallsLeft.length && groupCallsLeft[0].at <= at) timeline.append(callEntry(groupCallsLeft.shift()!)); };
+      const needle = query?.trim().toLocaleLowerCase();
+      const messages = room.getLiveTimeline().getEvents().filter((event) => (!needle || (event.getType() === "m.room.message" && String(shownContent(event).body ?? "").toLocaleLowerCase().includes(needle))) && event.getTs() > clearedAt && !event.isRedacted() && event.isEncrypted() && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
+      const inGroup = room.getJoinedMemberCount() > 2;
+      const mayDelete = inGroup && room.currentState.hasSufficientPowerLevelFor("redact", room.getMember(currentSession.userId)?.powerLevel ?? 0);
+      let day = "";
+      let previousSender: string | undefined;
       for (const event of messages) {
+        const followsSame = previousSender === event.getSender();
+        previousSender = undefined;
+        addGroupCallsBefore(event.getTs());
+        const date = dayName(event.getTs());
+        if (date !== day) timeline.append(element("div", "day-heading", date));
+        day = date;
         if (callEvents.has(event.getType())) {
-          const content = event.getContent();
-          const sdp = typeof content.offer?.sdp === "string" ? content.offer.sdp : "";
-          const kind = /^m=video\s+(?!0(?:\s|$))/m.test(sdp) ? "Video" : "Voice";
-          const action = event.getType() === "m.call.invite" ? `${kind} call placed` : event.getType() === "m.call.reject" ? "Call declined" : "Call ended";
-          const time = new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-          timeline.append(element("div", "call-entry", `${action} by ${event.getSender() || "Unknown"} · ${time}`));
+          if (event.getType() !== "m.call.invite") continue;
+          const call = directCalls.find((item) => item.id === event.getId());
+          if (call) timeline.append(callEntry(call));
           continue;
         }
         const own = event.getSender() === currentSession.userId;
@@ -2390,19 +3800,41 @@ function renderApp(): void {
           bubble.dataset.eventTs = String(event.getTs());
           if (previousRoomId === room.roomId && !previousMessageIds.has(eventId) && event.getTs() > previousLatestMessageTs) bubble.classList.add("message-enter");
         }
-        bubble.append(element("small", "sender", event.getSender() || "Unknown"));
-        const message = event.getContent();
+        if (followsSame) bubble.classList.add("follows");
+        if (inGroup && !own && !followsSame) {
+          const sender = element("small", "sender", senderName(room, event.getSender()));
+          sender.title = event.getSender() || "";
+          bubble.append(sender);
+        }
+        const message = shownContent(event);
+        const replyId = event.replyEventId;
+        if (replyId) {
+          const found = byId.get(replyId);
+          const expiry = found && messageExpiry(found);
+          const original = found && readable(found) && !(expiry && expiry <= Date.now()) ? found : undefined;
+          const quote = element("button", "reply-quote");
+          quote.type = "button";
+          quote.append(element("strong", "", original ? senderName(room, original.getSender()) : "Reply"),
+            element("span", "", original ? String(shownContent(original).body ?? "Attachment").slice(0, 120) : "Earlier message"));
+          quote.addEventListener("click", () => {
+            const target = root?.querySelector<HTMLElement>(`.message[data-event-id="${CSS.escape(replyId)}"]`);
+            target?.scrollIntoView({ behavior: "smooth", block: "center" });
+            target?.classList.add("flash");
+            setTimeout(() => target?.classList.remove("flash"), 1200);
+          });
+          bubble.append(quote);
+        }
         const pictureMarker = flag(message, "picture") as { kind?: string } | undefined;
         if (pictureMarker) {
-          timeline.append(element("div", "call-entry", `${pictureMarker.kind === "room" ? "Room" : "Profile"} picture updated by ${event.getSender() || "Unknown"}`));
+          timeline.append(element("div", "call-entry", `${pictureMarker.kind === "room" ? "Room" : "Profile"} picture updated by ${senderName(room, event.getSender())}`));
           continue;
         }
         if (flag(message, "screenshot") === true) {
-          timeline.append(element("div", "call-entry", `${event.getSender() || "Unknown"} took a screenshot · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
+          timeline.append(element("div", "call-entry", `${senderName(room, event.getSender())} ${captureText(captureKind(flag(message, "capture_kind")))} · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
           continue;
         }
         if (flag(message, "view_once_receipt")) {
-          timeline.append(element("div", "call-entry", `View-once attachment opened by ${event.getSender() || "Unknown"}`));
+          timeline.append(element("div", "call-entry", `View-once attachment opened by ${senderName(room, event.getSender())}`));
           continue;
         }
         const body = typeof message.body === "string" ? message.body : "Attachment";
@@ -2421,80 +3853,152 @@ function renderApp(): void {
             bubble.append(open);
           }
         } else if (isMedia && media?.url && eventId) {
-          bubble.append(element("p", "", body));
+          const mime = message.info?.mimetype;
+          const filename = typeof message.filename === "string" && message.filename ? message.filename : body;
+          const isVideo = typeof mime === "string" && mime.startsWith("video/");
+          const isPhoto = message.msgtype === "m.image" && previewableImage(mime);
           const cachedUrl = mediaUrlFor(eventId);
-          if (cachedUrl && message.msgtype === "m.audio") {
-            bubble.append(voiceElement(eventId, cachedUrl, `Voice message from ${event.getSender() || "unknown"}`));
-          } else if (cachedUrl && message.msgtype === "m.image") {
+          const save = () => void saveMedia(eventId, media, mime, filename);
+          if (cachedUrl && (message.msgtype === "m.audio" || isVideo)) {
+            bubble.append(playerElement(eventId, cachedUrl, isVideo ? filename : `Voice message from ${event.getSender() || "unknown"}`, isVideo));
+          } else if (cachedUrl && isPhoto) {
+            const open = element("button", "photo-button");
+            open.type = "button";
+            open.ariaLabel = `Open photo ${filename}`;
             const preview = element("img", "media-image");
             preview.src = cachedUrl;
-            preview.alt = body;
-            bubble.append(preview);
-          } else if (message.msgtype === "m.image" && previewableImage(message.info?.mimetype)) {
-            const view = element("button", "media-action", "View image");
-            view.type = "button";
-            view.addEventListener("click", () => void openMedia(eventId, media, message.info?.mimetype));
-            bubble.append(view);
+            preview.alt = filename;
+            open.append(preview);
+            open.addEventListener("click", () => viewPhoto(eventId, cachedUrl, filename, save));
+            bubble.append(open);
+          } else if (isPhoto || isVideo || message.msgtype === "m.audio") {
+            const load = element("button", "media-action", isPhoto ? "View photo" : isVideo ? "Play video" : "Play voice message");
+            load.type = "button";
+            load.addEventListener("click", () => void openMedia(eventId, media, mime));
+            bubble.append(withIcon(load, isPhoto ? "image" : "play-fill"));
           }
-          if (cachedUrl && message.msgtype !== "m.audio") {
-            const save = element("a", "media-action", message.msgtype === "m.image" ? "Save image" : "Save file");
-            save.href = cachedUrl;
-            save.download = body;
-            bubble.append(save);
-          } else {
-            const download = element("button", "media-action", message.msgtype === "m.audio" ? "Play voice message" : "Download");
+          if (message.msgtype !== "m.audio" && !isPhoto) {
+            const download = element("button", "media-action", isVideo ? "Save video" : "Save file");
             download.type = "button";
-            download.addEventListener("click", () => void openMedia(eventId, media, message.info?.mimetype));
-            bubble.append(download);
+            download.addEventListener("click", save);
+            bubble.append(withIcon(download, "download-simple"));
           }
+          // Photos show only a caption; other files also need their name.
+          if (body !== filename || !(isPhoto || message.msgtype === "m.audio")) bubble.append(element("p", "media-caption", body === filename || isPhoto ? body : `${filename}\n${body}`));
         } else if (isMedia) {
           bubble.append(element("p", "", "Encrypted attachment unavailable."));
         } else {
-          bubble.append(element("p", "", typeof message.body === "string" ? message.body : "Message unavailable."));
+          const paragraph = element("p");
+          paragraph.append(typeof message.body === "string" ? linkedText(message.body) : "Message unavailable.");
+          bubble.append(paragraph);
+        }
+        let chipRow: HTMLElement | undefined;
+        const keys = eventId ? reactions.get(eventId) : undefined;
+        if (keys?.size) {
+          const chips = element("div", "reaction-row");
+          for (const [key, list] of keys) {
+            const mine = list.find((item) => item.getSender() === currentSession!.userId);
+            const chip = element("button", `reaction-chip${mine ? " mine" : ""}`, `${key} ${list.length}`);
+            chip.type = "button";
+            chip.title = list.map((item) => senderName(room, item.getSender())).join(", ");
+            chip.addEventListener("click", () => void toggleReaction(room, eventId!, key, mine));
+            chips.append(chip);
+          }
+          chipRow = chips;
         }
         const meta = element("div", "message-meta");
+        if (eventId && edits.has(eventId)) meta.append(element("span", "edited-mark", "edited"));
         meta.append(element("time", "", event.getTs() > 0 ? new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "Now"));
         if (own) {
           const failed = event.status === EventStatus.NOT_SENT || event.status === EventStatus.CANCELLED;
           const pending = event.status === EventStatus.ENCRYPTING || event.status === EventStatus.SENDING || event.status === EventStatus.QUEUED;
           const readCount = eventId ? room.getJoinedMembers().filter((member) => member.userId !== currentSession!.userId && room.hasUserReadEvent(member.userId, eventId)).length : 0;
-          const delivery = element("span", "delivery-status", failed ? "! Not sent" : pending ? "◷ Sending" : readCount ? `✓✓ Read${room.getJoinedMemberCount() > 2 ? ` by ${readCount}` : ""}` : "✓ Sent");
-          delivery.title = failed ? "Message was not delivered" : pending ? "Sending message" : readCount ? "Read receipt received" : "Delivered to server; recipient delivery is unknown";
+          const delivery = element("span", "delivery-status", failed ? "Not sent" : "");
+          withIcon(delivery, failed ? "warning-circle" : pending ? "clock" : readCount ? "checks" : "check");
+          if (readCount) delivery.classList.add("read");
+          delivery.title = failed ? "Message was not delivered" : pending ? "Sending message" : readCount ? `Read by ${readCount}` : "Delivered to server; recipient delivery is unknown";
+          delivery.ariaLabel = delivery.title;
           meta.append(delivery);
-          const info = element("button", "message-action", "Info");
-          info.type = "button";
-          info.ariaLabel = "Message delivery and read details";
-          info.addEventListener("click", () => showMessageInfo(room, event));
-          meta.append(info);
+          if (event.status === EventStatus.NOT_SENT) {
+            const retry = element("button", "message-action", "Retry");
+            const discard = element("button", "message-action", "Discard");
+            retry.type = discard.type = "button";
+            retry.addEventListener("click", () => { retry.disabled = true; const target = client; if (target) void requireKnownIdentities(target, room).then(() => target.resendEvent(event, room)).catch((error) => { setStatus(`Still not sent: ${errorMessage(error)}`); retry.disabled = false; }); });
+            discard.addEventListener("click", () => { client?.cancelPendingEvent(event); renderApp(); });
+            meta.append(retry, discard);
+          }
         }
-        if (eventId?.startsWith("$") && !event.isDecryptionFailure() && flag(message, "view_once") !== true && !messageExpiry(event)) {
-          const starred = starredMessages.some((ref) => ref.roomId === room.roomId && ref.eventId === eventId);
-          const star = element("button", `message-action star-action${starred ? " starred" : ""}`, starred ? "★" : "☆");
-          star.type = "button";
-          star.ariaLabel = starred ? "Remove star" : "Star message";
-          star.title = star.ariaLabel;
-          star.addEventListener("click", () => void toggleStarredMessage(room.roomId, eventId));
-          meta.append(star);
-        }
+        const sent = eventId?.startsWith("$") && !event.isDecryptionFailure();
+        const viewOnce = flag(message, "view_once") === true;
+        const reply = sent && room.maySendMessage() ? () => { const wasEditing = editingByRoom.delete(room.roomId); if (wasEditing) draftTextByRoom.delete(room.roomId); replyToByRoom.set(room.roomId, eventId!); renderApp(); focusComposer(wasEditing ? "" : undefined); } : undefined;
+        const openMenu = () => {
+          const items: MenuItem[] = [];
+          if (reply) items.push({ icon: "arrow-bend-up-left", label: "Reply", run: reply });
+          if (sent && message.msgtype === "m.text" && !viewOnce) items.push({ icon: "copy", label: "Copy", run: () => void navigator.clipboard.writeText(String(message.body ?? "")).then(() => setStatus("Message copied"), () => setStatus("Could not copy the message")) });
+          if (sent && !viewOnce && !messageExpiry(event)) items.push({ icon: "arrow-bend-up-right", label: "Forward", run: () => forwardMessage(message) });
+          if (reply && own && message.msgtype === "m.text" && !viewOnce) items.push({ icon: "pencil-simple", label: "Edit", run: () => {
+            replyToByRoom.delete(room.roomId);
+            editingByRoom.set(room.roomId, eventId!);
+            draftTextByRoom.set(room.roomId, String(message.body ?? ""));
+            renderApp();
+            focusComposer(String(message.body ?? ""));
+          } });
+          if (sent && !viewOnce && !messageExpiry(event)) items.push({ icon: "star", label: starred ? "Remove star" : "Star message", run: () => void toggleStarredMessage(room.roomId, eventId!) });
+          if (own) items.push({ icon: "info", label: "Info", run: () => showMessageInfo(room, event) });
+          if (sent && (own || mayDelete)) items.push({ icon: "trash", label: "Delete message", danger: true, run: () => void deleteMessage(room.roomId, eventId!) });
+          const choices = reply ? quickReactions.map((key) => {
+            const mine = keys?.get(key)?.find((item) => item.getSender() === currentSession!.userId);
+            return { key, mine: Boolean(mine), run: () => void toggleReaction(room, eventId!, key, mine) };
+          }) : [];
+          if (items.length) openMessageMenu(bubble, choices, items);
+        };
+        const starred = starredMessages.some((ref) => ref.roomId === room.roomId && ref.eventId === eventId);
+        if (starred) { const mark = element("span", "star-mark"); mark.append(icon("star-fill")); meta.prepend(mark); }
         bubble.append(meta);
-        if (own && eventId?.startsWith("$") && !event.isDecryptionFailure()) {
-          const deleteButton = element("button", "delete-message", "Delete message");
-          deleteButton.type = "button";
-          deleteButton.addEventListener("click", () => void deleteMessage(room.roomId, eventId));
-          bubble.append(deleteButton);
+        if (chipRow) bubble.append(chipRow);
+        if (own || sent) {
+          const more = element("button", "message-more");
+          more.append(icon("dots-three-vertical"));
+          more.type = "button";
+          more.ariaLabel = more.title = "Message options";
+          more.addEventListener("click", openMenu);
+          bubble.append(more);
+          addMessageGestures(bubble, openMenu, reply);
         }
+        previousSender = event.getSender();
         timeline.append(bubble);
       }
-      if (messages.length === 0) timeline.append(element("p", "empty-timeline", clearedAt ? "Chat cleared on this device. New messages will appear here." : "This encrypted room is ready for its first message."));
+      const noCalls = !groupCallsLeft.length;
+      addGroupCallsBefore(Infinity);
+      if (messages.length === 0 && noCalls) timeline.append(element("p", "empty-timeline", needle ? "No loaded messages match. Load earlier messages to search further back." : clearedAt ? "Chat cleared on this device. New messages will appear here." : "This encrypted room is ready for its first message."));
       content.append(timeline);
+      const typers = room.getJoinedMembers().filter((member) => member.typing && member.userId !== currentSession!.userId);
+      content.append(element("div", "typing-line", typers.length ? `${typers.slice(0, 3).map((member) => senderName(room, member.userId)).join(", ")} ${typers.length === 1 ? "is" : "are"} typing…` : ""));
+      const replyId = replyToByRoom.get(room.roomId);
+      const editId = editingByRoom.get(room.roomId);
+      if ((replyId || editId) && room.maySendMessage()) {
+        const target = byId.get((editId || replyId)!);
+        const context = element("div", "compose-context");
+        context.append(element("span", "", editId ? "Editing message" : `Replying to ${target ? senderName(room, target.getSender()) : "message"}: ${target ? String(shownContent(target).body ?? "").slice(0, 80) : ""}`));
+        const cancelContext = element("button", "text-button", "Cancel");
+        cancelContext.type = "button";
+        cancelContext.addEventListener("click", () => {
+          replyToByRoom.delete(room.roomId);
+          if (editingByRoom.delete(room.roomId)) { draftTextByRoom.delete(room.roomId); focusComposer(""); }
+          renderApp();
+        });
+        context.append(cancelContext);
+        content.append(context);
+      }
       if (!room.maySendMessage()) {
         content.append(element("div", "warning", "Only room moderators can post here."));
       } else {
       const form = element("form", "composer");
+      form.dataset.roomId = room.roomId;
       const expirySelect = element("select", "expiry-select");
       expirySelect.ariaLabel = "Disappearing messages timer";
       expirySelect.title = "New messages from you disappear after this time";
-      for (const [duration, label] of [[0, "∞"], [60_000, "1m"], [3_600_000, "1h"], [86_400_000, "1d"], [604_800_000, "7d"]] as const) {
+      for (const [duration, label] of [[0, "Off"], [60_000, "1m"], [3_600_000, "1h"], [86_400_000, "1d"], [604_800_000, "7d"]] as const) {
         const option = element("option", "", label);
         option.value = String(duration);
         expirySelect.append(option);
@@ -2504,47 +4008,103 @@ function renderApp(): void {
         localStorage.setItem(accountRoomKey("expiry", room.roomId), expirySelect.value);
         setStatus(expirySelect.value === "0" ? "New messages will stay" : `New messages from you disappear after ${expirySelect.selectedOptions[0].textContent}`);
       });
-      const input = element("input");
-      input.placeholder = "Write a message";
+      const input = element("textarea");
+      input.rows = 1;
+      input.placeholder = "Message";
       input.value = draftTextByRoom.get(room.roomId) || "";
       input.ariaLabel = "Message";
       input.required = true;
       input.maxLength = 10000;
-      input.addEventListener("input", () => { draftTextByRoom.set(room.roomId, input.value); });
-      const send = element("button", "primary", "Send");
+      const mentions = element("div", "mention-list");
+      mentions.hidden = true;
+      const people = room.getJoinedMembers().filter((member) => member.userId !== currentSession!.userId).map((member) => ({ userId: member.userId, name: senderName(room, member.userId) }));
+      const suggest = () => {
+        const typed = people.length > 1 && /(?:^|\s)@([^\s@]*)$/.exec(input.value.slice(0, input.selectionStart));
+        const found = typed ? people.filter((person) => person.name.toLocaleLowerCase().startsWith(typed[1].toLocaleLowerCase()) || person.userId.slice(1).startsWith(typed[1].toLowerCase())).slice(0, 5) : [];
+        mentions.hidden = !found.length;
+        mentions.replaceChildren(...found.map((person) => {
+          const pick = element("button", "", person.name);
+          pick.type = "button";
+          pick.addEventListener("pointerdown", (event) => event.preventDefault());
+          pick.addEventListener("click", () => {
+            const end = input.selectionStart;
+            input.setRangeText(`@${person.name} `, end - (typed as RegExpExecArray)[1].length - 1, end, "end");
+            draftTextByRoom.set(room.roomId, input.value);
+            mentions.hidden = true;
+            fitComposer(input);
+            input.focus();
+          });
+          return pick;
+        }));
+      };
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !mentions.hidden) { mentions.hidden = true; return; }
+        // On phones Enter starts a new line, as in other messengers.
+        if (event.key !== "Enter" || event.shiftKey || event.isComposing || matchMedia("(pointer:coarse)").matches) return;
+        event.preventDefault();
+        if (!mentions.hidden) mentions.querySelector("button")?.click(); else form.requestSubmit();
+      });
+      input.addEventListener("input", () => {
+        fitComposer(input);
+        suggest();
+        draftTextByRoom.set(room.roomId, input.value);
+        if (localStorage.getItem(typingShareKey) !== "off" && input.value && Date.now() - lastTypingSent > 3000) {
+          lastTypingSent = Date.now();
+          void client?.sendTyping(room.roomId, true, 5000).catch(() => {});
+        }
+      });
+      const send = element("button", "primary send-button");
+      send.append(icon("paper-plane-right-fill"));
       send.type = "submit";
+      send.ariaLabel = send.title = "Send";
+      // Keeps the phone keyboard open.
+      send.addEventListener("pointerdown", (event) => event.preventDefault());
       const attach = element("button", "attach-button");
       attach.type = "button";
       attach.title = "Attach file";
       attach.ariaLabel = "Attach file";
-      const paperclip = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      paperclip.setAttribute("viewBox", "0 0 24 24");
-      paperclip.setAttribute("aria-hidden", "true");
-      paperclip.setAttribute("fill", "none");
-      paperclip.setAttribute("stroke", "currentColor");
-      paperclip.setAttribute("stroke-width", "1.8");
-      paperclip.setAttribute("stroke-linecap", "round");
-      paperclip.setAttribute("stroke-linejoin", "round");
-      const clipPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      clipPath.setAttribute("d", "m21.4 11.6-8.8 8.8a6 6 0 0 1-8.5-8.5L13.7 2.3a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9");
-      paperclip.append(clipPath);
-      attach.append(paperclip);
+      attach.append(icon("paperclip"));
       const fileInput = element("input");
       fileInput.type = "file";
       fileInput.className = "file-input";
       fileInput.ariaLabel = "Choose media to send";
-      attach.addEventListener("click", () => fileInput.click());
+      fileInput.multiple = true;
+      const choose = (accept: string, camera = false) => {
+        fileInput.accept = accept;
+        fileInput.multiple = !camera;
+        if (camera) fileInput.setAttribute("capture", "environment"); else fileInput.removeAttribute("capture");
+        fileInput.click();
+      };
+      attach.addEventListener("click", () => {
+        if (!matchMedia("(pointer:coarse)").matches) { choose(""); return; }
+        openMessageMenu(attach, [], [
+          { icon: "image", label: "Photos and videos", run: () => choose("image/*,video/*") },
+          { icon: "camera", label: "Take a photo", run: () => choose("image/*", true) },
+          { icon: "file", label: "File", run: () => choose("") },
+        ]);
+      });
       fileInput.addEventListener("change", () => {
-        const file = fileInput.files?.[0];
-        if (file) sendAttachmentDialog(room.roomId, file);
+        sendAttachmentDialog(room.roomId, [...fileInput.files ?? []].slice(0, 20));
         fileInput.value = "";
       });
-      const record = element("button", "record-button", "🎙");
+      const takeFiles = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
+        const files = [...data?.files ?? []];
+        if (!files.length) return;
+        event.preventDefault();
+        sendAttachmentDialog(room.roomId, files.slice(0, 20));
+      };
+      input.addEventListener("paste", (event) => takeFiles(event, event.clipboardData));
+      content.addEventListener("dragover", (event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); });
+      content.addEventListener("drop", (event) => takeFiles(event, event.dataTransfer));
+      const record = element("button", "record-button");
+      record.append(icon("microphone"));
       record.type = "button";
       record.title = "Record voice message";
       record.ariaLabel = "Record voice message";
       record.addEventListener("click", () => void recordVoiceMessage(room.roomId));
-      form.append(fileInput, attach, expirySelect, input, record, send);
+      const expiry = element("label", "expiry");
+      expiry.append(icon("timer"), expirySelect);
+      form.append(mentions, fileInput, attach, expiry, input, record, send);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const body = input.value.trim();
@@ -2553,17 +4113,56 @@ function renderApp(): void {
           setStatus("Message blocked: encryption is not enabled in this room.");
           return;
         }
-        send.disabled = true;
+        const ttl = disappearingDuration(room.roomId);
+        const editId = editingByRoom.get(room.roomId);
+        const replyId = replyToByRoom.get(room.roomId);
+        // Cleared at once, so the next message can be typed while this one is sent.
+        editingByRoom.delete(room.roomId);
+        replyToByRoom.delete(room.roomId);
+        draftTextByRoom.delete(room.roomId);
+        input.value = "";
+        fitComposer(input);
+        const mentioned = mentionedIn(body, people);
         try {
-          const ttl = disappearingDuration(room.roomId);
-          await client.sendMessage(room.roomId, {
-            msgtype: sdk.MsgType.Text,
-            body,
-            ...(ttl ? { [customKey("expires_in_ms")]: ttl } : {}),
-          } as RoomMessageEventContent);
-          draftTextByRoom.delete(room.roomId); input.value = ""; setStatus("Message sent"); renderApp();
+          await requireKnownIdentities(client, room);
+          if (editId) {
+            const edited = room.findEventById(editId);
+            const expiresIn = edited && flag(edited.getOriginalContent(), "expires_in_ms");
+            await client.sendMessage(room.roomId, {
+              msgtype: sdk.MsgType.Text,
+              body: `* ${body}`,
+              "m.new_content": { msgtype: sdk.MsgType.Text, body },
+              "m.relates_to": { rel_type: "m.replace", event_id: editId },
+              ...(expiresIn ? { [customKey("expires_in_ms")]: expiresIn } : {}),
+            } as RoomMessageEventContent);
+          } else {
+            await client.sendMessage(room.roomId, {
+              msgtype: sdk.MsgType.Text,
+              body,
+              ...(mentioned.length ? { "m.mentions": { user_ids: mentioned } } : {}),
+              ...(replyId ? { "m.relates_to": { "m.in_reply_to": { event_id: replyId } } } : {}),
+              ...(ttl ? { [customKey("expires_in_ms")]: ttl } : {}),
+            } as RoomMessageEventContent);
+          }
+          lastTypingSent = 0;
+          void client.sendTyping(room.roomId, false, 0).catch(() => {});
+          setStatus(editId ? "Message edited" : "Message sent");
+          renderApp();
+        } catch (error) {
+          // Give the text back unless something new was typed, or it is shown in the chat with Retry.
+          const failed = room.getLiveTimeline().getEvents().find((event) => event.status === EventStatus.NOT_SENT && event.getOriginalContent().body === (editId ? `* ${body}` : body));
+          // A failed edit has no bubble of its own, so it only goes back to the message box.
+          if (failed && editId) client?.cancelPendingEvent(failed);
+          const shown = failed && !editId;
+          if (!draftTextByRoom.get(room.roomId) && !editingByRoom.has(room.roomId) && !replyToByRoom.has(room.roomId) && !shown) {
+            input.value = body;
+            draftTextByRoom.set(room.roomId, body);
+            if (editId) editingByRoom.set(room.roomId, editId);
+            else if (replyId) replyToByRoom.set(room.roomId, replyId);
+          }
+          setStatus(`Send failed: ${errorMessage(error)}`);
+          renderApp();
         }
-        catch (error) { setStatus(`Send failed: ${errorMessage(error)}`); send.disabled = false; }
       });
       content.append(form);
       }
@@ -2572,20 +4171,44 @@ function renderApp(): void {
   const footer = element("div", "app-status", statusText || "Connecting…");
   footer.id = "status";
   app.append(nav, sidebar, content, footer);
-  root!.append(app);
+  const liveApp = keepComposer ? root!.querySelector<HTMLElement>(".app-shell") : null;
+  const liveContent = liveComposer?.parentElement;
+  if (keepComposer && liveApp && liveContent && liveContent.parentElement === liveApp) {
+    content.querySelector(".composer")?.remove();
+    liveApp.className = app.className;
+    for (const child of [...liveContent.children]) if (child !== liveComposer) child.remove();
+    liveContent.className = content.className;
+    liveComposer!.before(...content.children);
+    for (const child of [...liveApp.children]) if (child !== liveContent) child.remove();
+    liveApp.prepend(nav, sidebar);
+    liveApp.append(footer);
+  } else {
+    if (keepComposer) root!.replaceChildren();
+    root!.append(app);
+  }
   const timeline = root!.querySelector<HTMLElement>(".timeline");
   if (timeline) {
     const distance = previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
     timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - distance;
+    const latest = element("button", "jump-latest");
+    latest.type = "button";
+    latest.ariaLabel = latest.title = "Go to the newest message";
+    latest.append(icon("caret-down"));
+    const update = () => { latest.hidden = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 300; };
+    latest.addEventListener("click", () => timeline.scrollTo({ top: timeline.scrollHeight, behavior: "smooth" }));
+    timeline.addEventListener("scroll", update, { passive: true });
+    update();
+    timeline.append(latest);
   }
-  if (wasComposing) root!.querySelector<HTMLInputElement>(".composer input")?.focus();
+  trackHistory();
+  if (wasComposing && !keepComposer) root!.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
 }
 
 async function deleteMessage(roomId: string, eventId: string): Promise<void> {
   const target = client;
   if (!target || !await confirmAction("Delete message?", "This removes the message from room history for all members. Copies already saved by others cannot be erased.", "Delete message")) return;
   try {
-    await target.redactEvent(roomId, eventId);
+    await redactMessage(target, roomId, eventId);
     if (client === target) { setStatus("Message deleted"); renderApp(); }
   } catch (error) {
     if (client === target) setStatus(`Could not delete message: ${errorMessage(error)}`);
@@ -2602,9 +4225,18 @@ async function clearRoomChat(roomId: string): Promise<void> {
 
 async function removeRoom(roomId: string): Promise<void> {
   const target = client;
-  if (!target || !await confirmAction("Delete room from your list?", "You will leave this room and remove it from your account. Other members will keep their room and history.", "Delete room")) return;
+  const room = target?.getRoom(roomId);
+  const others = room?.getJoinedMembers().filter((member) => member.userId !== currentSession?.userId) ?? [];
+  const lastAdmin = others.length > 1 && (room?.getMember(currentSession?.userId ?? "")?.powerLevel ?? 0) >= 100 && !others.some((member) => member.powerLevel >= 100);
+  if (!target || !await confirmAction("Leave this room?", `You leave this room and it is removed from your account. Other members keep it and its history.${lastAdmin ? " You are the only admin: make someone else an admin in Room details first, or nobody can manage it." : ""}`, "Leave room")) return;
   let left = false;
   try {
+    // Once out of the room, this account can no longer delete its expiring messages.
+    for (const item of duePending(currentSession?.userId || "", Infinity)) {
+      if (item.roomId !== roomId) continue;
+      await redactMessage(target, roomId, item.eventId).catch(() => {});
+      dropPending(currentSession?.userId || "", item.eventId);
+    }
     await target.leave(roomId);
     left = true;
     await target.forget(roomId);
@@ -2627,36 +4259,71 @@ function previewableImage(mime: unknown): boolean {
   return typeof mime === "string" && ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"].includes(mime);
 }
 
-function sendAttachmentDialog(roomId: string, file: File): void {
-  const dialog = recoveryDialog("Send attachment");
+function sendAttachmentDialog(roomId: string, files: File[]): void {
+  if (!files.length) return;
+  const dialog = recoveryDialog(files.length === 1 ? "Send attachment" : `Send ${files.length} attachments`);
   const form = element("form", "recovery-form");
-  const label = element("p", "", `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`);
-  const onceLabel = element("label", "once-option");
-  const once = element("input");
-  once.type = "checkbox";
-  onceLabel.append(once, element("span", "", "View once (this app will hide it after opening)"));
+  const list = element("div", "attachment-list");
+  const previews: string[] = [];
+  for (const file of files) {
+    const row = element("div", "attachment-row");
+    if (previewableImage(file.type)) {
+      const image = element("img");
+      image.src = URL.createObjectURL(file);
+      image.alt = "";
+      previews.push(image.src);
+      row.append(image);
+    }
+    row.append(element("span", "", `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB`));
+    list.append(row);
+  }
+  dialog.addEventListener("close", () => { for (const url of previews) URL.revokeObjectURL(url); });
+  const caption = element("input");
+  caption.placeholder = "Add a caption (optional)";
+  caption.ariaLabel = "Caption";
+  caption.maxLength = 2000;
+  const option = (text: string) => {
+    const label = element("label", "once-option");
+    const box = element("input");
+    box.type = "checkbox";
+    label.append(box, element("span", "", text));
+    return [label, box] as const;
+  };
+  const [onceLabel, once] = option("View once (this app will hide it after opening)");
+  const [originalLabel, original] = option("Send photos as original files. They can contain the place where they were taken");
+  originalLabel.hidden = !files.some((file) => ["image/jpeg", "image/png", "image/webp"].includes(file.type));
   const feedback = element("p", "status");
   const send = element("button", "primary", "Send encrypted attachment");
   send.type = "submit";
   const cancel = element("button", "text-button", "Cancel");
   cancel.type = "button";
   cancel.addEventListener("click", () => dialog.close());
-  form.append(label, onceLabel, feedback, send, cancel);
+  form.append(list, caption, onceLabel, originalLabel, feedback, send, cancel);
+  const waiting = [...files];
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     send.disabled = true;
-    if (await sendMedia(roomId, file, undefined, once.checked)) dialog.close();
-    else { feedback.textContent = statusText; send.disabled = false; }
+    while (waiting.length && dialog.open) {
+      feedback.textContent = files.length > 1 ? `Sending ${files.length - waiting.length + 1} of ${files.length}…` : "Sending…";
+      let file = waiting[0];
+      try { if (!original.checked) file = await preparePhoto(file) ?? file; }
+      catch { feedback.textContent = "This photo could not be prepared. Tick “original files” to send it as it is."; send.disabled = false; return; }
+      // The caption goes with the last one, so it reads after the photos.
+      if (!await sendMedia(roomId, file, undefined, once.checked, waiting.length === 1 ? caption.value.trim() : "")) { feedback.textContent = statusText; send.disabled = false; return; }
+      waiting.shift();
+    }
+    dialog.close();
   });
   dialog.append(form);
 }
 
-async function sendMedia(roomId: string, file: File, voiceDurationMs?: number, viewOnce = false): Promise<boolean> {
+async function sendMedia(roomId: string, file: File, voiceDurationMs?: number, viewOnce = false, caption = ""): Promise<boolean> {
   const target = client;
   if (!target?.getRoom(roomId)?.hasEncryptionStateEvent()) { setStatus("Attachment blocked: encryption is not enabled in this room."); return false; }
   if (file.size > maxMediaBytes) { setStatus("Attachment must be 100 MB or smaller."); return false; }
   setStatus(`Encrypting ${file.name}…`);
   try {
+    await requireKnownIdentities(target, target.getRoom(roomId)!);
     const encrypted = await encryptMedia(file);
     if (client !== target) return false;
     setStatus(`Uploading encrypted ${file.name}…`);
@@ -2666,7 +4333,7 @@ async function sendMedia(roomId: string, file: File, voiceDurationMs?: number, v
     });
     if (client !== target) return false;
     const content = {
-      body: file.name || "Attachment",
+      body: caption || file.name || "Attachment",
       filename: file.name || "Attachment",
       file: { ...encrypted.details, url: uploaded.content_uri },
       info: { mimetype: file.type || "application/octet-stream", size: file.size, ...(voiceDurationMs === undefined ? {} : { duration: voiceDurationMs }) },
@@ -2688,7 +4355,7 @@ async function sendSecurePicture(roomIds: string[], file: File, kind: PictureKin
   const target = client;
   const owner = currentSession?.userId;
   if (!target || !owner) return false;
-  if (!(["image/png", "image/jpeg", "image/webp"].includes(file.type)) || file.size > 5 * 1024 * 1024) {
+  if (!(["image/png", "image/jpeg", "image/webp"].includes(file.type)) || file.size > maxPictureBytes) {
     setStatus("Choose a PNG, JPEG, or WebP picture smaller than 5 MB.");
     return false;
   }
@@ -2714,6 +4381,7 @@ async function sendSecurePicture(roomIds: string[], file: File, kind: PictureKin
     for (const roomId of roomIds) {
       if (client !== target) return false;
       try {
+        await requireKnownIdentities(target, target.getRoom(roomId)!);
         const response = await target.sendMessage(roomId, content as RoomMessageEventContent);
         sent++;
         if (kind === "profile" && response.event_id) refs.push({ roomId, eventId: response.event_id });
@@ -2780,11 +4448,12 @@ async function recordVoiceMessage(roomId: string): Promise<void> {
     else send.disabled = false;
   });
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     if (!dialog.open || !client?.getRoom(roomId)?.hasEncryptionStateEvent()) { stream.getTracks().forEach((track) => track.stop()); return; }
     activeVoiceStream = stream;
     const format = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((type) => MediaRecorder.isTypeSupported(type));
-    const recorder = new MediaRecorder(stream, format ? { mimeType: format } : undefined);
+    // 32 kbps mono Opus: clear speech, small files.
+    const recorder = new MediaRecorder(stream, { ...(format ? { mimeType: format } : {}), audioBitsPerSecond: 32000 });
     activeVoiceRecorder = recorder;
     const chunks: Blob[] = [];
     let bytes = 0;
@@ -2827,7 +4496,8 @@ async function recordVoiceMessage(roomId: string): Promise<void> {
   }
 }
 
-async function loadMediaUrl(eventId: string, media: EncryptedMedia, mime: unknown): Promise<string> {
+async function loadMediaUrl(eventId: string, media: EncryptedMedia, mime: unknown, picture = false): Promise<string> {
+  const limit = picture ? maxPictureBytes : maxMediaBytes;
   const target = client;
   const session = currentSession;
   if (!target || !session) throw new Error("Sign in to view this picture.");
@@ -2838,19 +4508,55 @@ async function loadMediaUrl(eventId: string, media: EncryptedMedia, mime: unknow
   const response = await fetch(sameOriginMediaUrl(url, session.baseUrl), { headers: { Authorization: `Bearer ${session.accessToken}` }, redirect: "error" });
   if (!response.ok) throw new Error(`Media download returned ${response.status}.`);
   const advertisedSize = Number(response.headers.get("content-length"));
-  if (advertisedSize > maxMediaBytes) throw new Error("Attachment exceeds the 100 MB limit.");
+  if (advertisedSize > limit) throw new Error(`Attachment exceeds the ${limit / 1024 / 1024} MB limit.`);
   if (!response.body) throw new Error("Attachment response has no body.");
-  const plaintext = await decryptMedia(response.body, media, maxMediaBytes);
+  const plaintext = await decryptMedia(response.body, media, limit);
   if (client !== target) throw new Error("Account changed during download.");
-  const objectUrl = URL.createObjectURL(new Blob([plaintext], { type: typeof mime === "string" ? mime : "application/octet-stream" }));
-  cacheMediaUrl(eventId, objectUrl, plaintext.size);
+  // Sender-chosen MIME: keep it only for inert image/audio/video types.
+  const safeMime = typeof mime === "string" && /^(image\/(png|jpeg|gif|webp|avif)|audio\/[\w.+-]+|video\/[\w.+-]+)(;.*)?$/i.test(mime) ? mime : "application/octet-stream";
+  const blob = new Blob([plaintext], { type: safeMime });
+  const objectUrl = URL.createObjectURL(blob);
+  if (picture) pictureUrls.set(eventId, objectUrl);
+  else cacheMediaUrl(eventId, objectUrl, blob);
   return objectUrl;
+}
+
+/** Saves a loaded attachment, and offers to open it on Android. */
+async function saveMedia(eventId: string, media: EncryptedMedia, mime: unknown, name: string): Promise<boolean> {
+  try {
+    await loadMediaUrl(eventId, media, mime);
+    const blob = mediaUrls.get(eventId)?.blob;
+    if (!blob) throw new Error("The file is no longer loaded. Try again.");
+    const typed = blob.type === "application/octet-stream" && savesWithApp && typeof mime === "string" ? new Blob([blob], { type: mime }) : blob;
+    setStatus(`Saving ${name}…`);
+    if (!await saveFile(typed, name)) { setStatus("Not saved"); return false; }
+    setStatus("File saved");
+    if (savesWithApp && await confirmAction("File saved", name, "Open file")) await openSavedFile().catch((error) => setStatus(errorMessage(error)));
+    return true;
+  } catch (error) { setStatus(`Could not save: ${errorMessage(error)}`); return false; }
+}
+
+/** Shows a photo over the whole screen. */
+function viewPhoto(eventId: string, url: string, name: string, save: () => void): void {
+  const dialog = recoveryDialog("Photo");
+  dialog.classList.add("photo-viewer");
+  pinnedMedia.add(eventId);
+  const image = element("img");
+  image.src = url;
+  image.alt = name;
+  image.addEventListener("click", () => dialog.classList.toggle("zoomed"));
+  const button = element("button", "primary", "Save photo");
+  button.type = "button";
+  button.addEventListener("click", save);
+  dialog.append(image, button);
+  dialog.addEventListener("close", () => pinnedMedia.delete(eventId), { once: true });
 }
 
 async function openMedia(eventId: string, media: EncryptedMedia, mime: unknown): Promise<void> {
   try {
+    setStatus("Loading…");
     await loadMediaUrl(eventId, media, mime);
-    setStatus("Attachment ready to save");
+    setStatus("Attachment ready");
     renderApp();
   } catch (error) {
     setStatus(`Could not open attachment: ${errorMessage(error)}`);
@@ -2870,12 +4576,14 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
       if (viewedOnce(eventId)) return;
       markViewedOnce(eventId);
       const target = client;
-      if (target?.getRoom(roomId)?.hasEncryptionStateEvent()) {
-        void target.sendMessage(roomId, {
+      const room = target?.getRoom(roomId);
+      if (target && room?.hasEncryptionStateEvent()) {
+        void requireKnownIdentities(target, room).then(() => target.sendMessage(roomId, {
           msgtype: sdk.MsgType.Notice,
           body: "View-once attachment opened",
           [customKey("view_once_receipt")]: eventId,
-        } as RoomMessageEventContent).catch(() => {});
+          [customKey("view_once_proof")]: mediaProof(media),
+        } as RoomMessageEventContent)).catch(() => {});
       }
       renderApp();
     };
@@ -2892,10 +4600,12 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
       dialog.append(audio);
       consume();
     } else {
-      const download = element("a", "media-action", "Download once");
-      download.href = url;
-      download.download = filename;
-      download.addEventListener("click", () => { consume(); setTimeout(() => dialog.close(), 500); });
+      const download = element("button", "media-action", "Save once");
+      download.type = "button";
+      download.addEventListener("click", async () => {
+        download.disabled = true;
+        if (await saveMedia(eventId, media, mime, filename)) { consume(); dialog.close(); } else download.disabled = false;
+      });
       dialog.append(download);
     }
     const close = element("button", "primary", "Close");
@@ -2907,17 +4617,146 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
   finally { openingOnce.delete(eventId); }
 }
 
+// Open the room of a tapped alert (cold start, open app, or Android).
+let pendingAlertAlias: string | null = null;
+/** Android alerts name a room by an alias only this device can match. */
+async function openAlertAlias(alias: string, answer = false): Promise<void> {
+  pendingAlertAlias = alias;
+  pendingAlertAnswer = answer;
+  if (!client || !currentSession) return;
+  const roomId = await roomForAlias(currentSession.userId, client.getRooms().map((room) => room.roomId), alias);
+  if (!roomId) return;
+  pendingAlertAlias = null;
+  openAlertRoom(roomId, answer);
+}
+let pendingAlertAnswer = new URLSearchParams(location.search).get("answer") === "1";
+let pendingAlertRoom: string | null = new URLSearchParams(location.search).get("room");
+if (pendingAlertRoom) history.replaceState(null, "", location.pathname);
+function openAlertInvite(roomId: string, answer: boolean): void {
+  const room = client?.getRoom(roomId);
+  if (pendingAlertRoom !== roomId || room?.getMyMembership() !== "invite") return;
+  pendingAlertRoom = null;
+  activeSection = "notifications";
+  renderApp();
+  if (answer && isCallRoom(room)) showCallInvite(room, true);
+}
+
+function openAlertRoom(roomId: string, answer = false): void {
+  if (!roomId.startsWith("!")) return;
+  const room = client?.getRoom(roomId);
+  if (!room || room.getMyMembership() !== "join") {
+    // Opening the app replays old states, so an invitation counts only if it is still there a moment later.
+    if (room?.getMyMembership() === "invite") setTimeout(() => openAlertInvite(roomId, answer), 2500);
+    pendingAlertRoom = roomId;
+    pendingAlertAnswer = answer;
+    return;
+  }
+  pendingAlertRoom = null;
+  if (answer) answerFromAlert(roomId);
+  activeSection = "chats";
+  activeRoomId = roomId;
+  markRoomRead(roomId);
+  renderApp();
+  void refreshRoomPresence(roomId);
+  void refreshRoomTrust(roomId);
+}
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  const data = event.data as { type?: string; roomId?: unknown; answer?: unknown } | null;
+  if (typeof data?.roomId !== "string") return;
+  if (data.type === "open-room") openAlertRoom(data.roomId, data.answer === true);
+  else if (data.type === "decline-call" && ringingCall?.roomId === data.roomId) ringingCall.decline();
+});
+onNativeAlertAction(({ action, room }) => {
+  if (action !== "decline") { void openAlertAlias(room, action === "answer"); return; }
+  const userId = currentSession?.userId;
+  const ringing = ringingCall;
+  if (!ringing) declinedAlert = { alias: room, at: Date.now() };
+  if (userId && ringing) void roomForAlias(userId, [ringing.roomId], room).then((roomId) => { if (roomId) ringing.decline(); });
+});
+
+onCallsChanged((calls) => {
+  const active = calls.filter((call) => call.live());
+  const front = active.find((call) => !call.held()) ?? active[0];
+  if (!front) resetSpeaker();
+  showNativeCall(front ? { name: front.name, video: active.some((call) => call.video), held: front.held(), since: front.since() ?? 0 } : null);
+});
+// Sent by the Android app: a normal phone call started or stopped, or "End" was tapped in the call notification.
+window.addEventListener("anomychat-phone", (event) => void phoneCallChanged((event as Event & { busy?: boolean }).busy === true));
+window.addEventListener("anomychat-end-call", () => { (openCalls().find((call) => !call.held()) ?? openCalls()[0])?.end(); });
+showNativeCall(null);
+let hiddenAt = Date.now();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (client && Date.now() - hiddenAt > 5000) wake();
+  if (client && activeSection === "chats" && activeRoomId) { markRoomRead(activeRoomId); renderApp(); }
+  void offerUpdate();
+});
+/** Closes the front window, or goes back one screen. False when there is nothing left to close. */
+function goBack(): boolean {
+  const dialog = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].at(-1);
+  if (dialog) {
+    if (dialog.classList.contains("message-menu")) dialog.close();
+    else dialog.querySelector<HTMLButtonElement>(".dialog-close")?.click();
+    return true;
+  }
+  if (activeSection !== "chats") { dropThemePreview(); activeSection = "chats"; activeRoomId = null; }
+  else if (activeRoomId) activeRoomId = null;
+  else return false;
+  renderApp();
+  return true;
+}
+(window as Window & { anomychatBack?: () => boolean }).anomychatBack = goBack;
+/** In a browser, one history entry stands for "somewhere inside the app". */
+function trackHistory(): void {
+  if (!Capacitor.isNativePlatform() && (activeRoomId || activeSection !== "chats") && !history.state?.inside) history.pushState({ inside: true }, "");
+}
+window.addEventListener("popstate", () => { if (client && goBack()) trackHistory(); });
+function wake(): void { if (client?.isInitialSyncComplete()) void syncNow(client); }
+// Sent by the Android app when a call alert arrives.
+window.addEventListener("anomychat-wake", wake);
+window.addEventListener("online", wake);
+let lastTick = Date.now();
+setInterval(() => {
+  // A gap means the computer slept.
+  if (Date.now() - lastTick > 20_000) wake();
+  lastTick = Date.now();
+}, 5000);
+window.addEventListener("pagehide", () => leaveGroupCall());
+
+/** This sign-in is running in another tab. */
+function showOtherTab(): void {
+  endLiveMedia();
+  client?.stopClient();
+  client = null;
+  for (const dialog of document.querySelectorAll("dialog")) { dialog.close(); dialog.remove(); }
+  stopRingtone();
+  const page = element("main", "login-page");
+  const card = element("div", "login-card");
+  const here = element("button", "primary", "Use here");
+  here.type = "button";
+  here.addEventListener("click", useHere);
+  card.append(element("h2", "", `${brandName} is open in another tab`), element("p", "muted", "Only one tab can run at a time, so messages stay readable."), here);
+  page.append(card);
+  root!.replaceChildren(page);
+}
+
+finishPendingWipes();
 const saved = loadSession();
 if (saved) {
   renderLogin();
   setStatus("Restoring session…");
-  void connect(saved).catch((error) => {
-    localStorage.removeItem(sessionKey);
-    client = null;
-    currentSession = null;
-    setStatus(`Could not restore session: ${errorMessage(error)}`);
-    renderLogin();
+  void claimTab(showOtherTab).then((mine) => {
+    if (!mine) { showOtherTab(); return; }
+    void connect(saved).catch((error) => {
+      localStorage.removeItem(sessionKey);
+      client = null;
+      currentSession = null;
+      setStatus(`Could not restore session: ${errorMessage(error)}`);
+      renderLogin();
+    });
   });
 } else {
   renderLogin();
+  setStatus(sessionStorage.getItem(noteKey) || "");
+  sessionStorage.removeItem(noteKey);
 }

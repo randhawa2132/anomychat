@@ -103,3 +103,8 @@ export async function decryptMedia(stream: ReadableStream<Uint8Array>, details: 
     reader.releaseLock();
   }
 }
+
+/** Shows that someone could decrypt this attachment, without revealing its key. */
+export function mediaProof(details: EncryptedMedia | undefined): string {
+  return base64(sha256(new TextEncoder().encode(`view-once:${details?.key?.k ?? ""}`)));
+}

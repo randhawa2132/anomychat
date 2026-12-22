@@ -7,10 +7,10 @@ AnomyChat is intended for a small, trusted circle or organization that wants to 
 | Requirement | Small pilot guidance |
 | --- | --- |
 | Operating system | Ubuntu Server 24.04 LTS, 64-bit |
-| CPU and memory | Start with 4 CPU cores and 8 GB RAM; 16 GB gives more headroom for media and calls. These are planning estimates, not load-tested limits. |
-| Storage | SSD, at least 100 GB free for a small pilot; media and retention determine actual usage. Keep backups on separate storage. |
+| CPU and memory | Minimum 2 CPU cores and 2 GB RAM; 4 cores and 8 GB recommended. These are planning estimates, not load-tested limits. |
+| Storage | SSD, at least 40 GB; 250 GB or more recommended; media and retention determine actual usage. Keep backups on separate storage. |
 | Network | Always-on internet, stable LAN address, public DNS, inbound TCP 80 and 443. Public IPv4 or another reachable HTTPS endpoint is needed. |
-| Software | Docker Engine with Compose plugin, OpenSSL, Git, Node.js 22.12+ for builds, restic for encrypted off-device backups. |
+| Software | Docker Engine with Compose plugin, OpenSSL, Git, Node.js 22.12+ (or its Docker image) for builds, restic for encrypted off-device backups. |
 | Domain | A domain you control. Its Matrix server name becomes part of every user ID and cannot be changed in place after setup. |
 
 The current Compose stack is a single-server installation. It has no high availability, automatic failover, managed device policy, or separate object storage. A GPU is not required. Enable the optional TURN service for reliable calls across restrictive networks; it needs a public IPv4 address and additional router ports.

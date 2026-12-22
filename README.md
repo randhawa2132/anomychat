@@ -1,28 +1,53 @@
 # AnomyChat
 
-An open-source, self-hosted Matrix communication app for a small organization. The same web client and Android APK can sign in to any compatible HTTPS Matrix homeserver. Each organization runs its own server and controls its own accounts and branding.
+A private messenger that a family, team or community runs on its own computer. Chats, files and calls are end-to-end encrypted, accounts need no phone number, and only people you add can join. It is built on [Matrix](https://matrix.org/), an open standard, and works in the browser and as an Android app.
 
-**Status:** usable for testing and small pilots, not certified for sensitive or regulated communication. See [security and risks](docs/SECURITY.md) and [deployment gates](docs/REQUIREMENTS.md) before onboarding real users. No software can be guaranteed free of vulnerabilities.
+**Status:** suitable for testing and small groups. It has not been independently audited, so do not rely on it where lives or legal safety are at stake. No software can be guaranteed free of vulnerabilities.
 
-## What is included
+**Made by Sukh Randhawa** · [techydezires.com](https://techydezires.com)
 
-- Web messenger: encrypted direct and group rooms, files and voice notes, room invitations, recovery keys, emoji (SAS) device verification with unverified-device warnings, presence, call UI, and browser push notifications.
-- Encrypted files up to 100 MB use chunked client-side encryption and streamed integrity checks. Voice notes remain limited to 20 MB and 60 seconds.
-- Android Capacitor app: the web client in a native shell. Enter your server URL at sign-in. The generic APK does not contain an organization's accounts or server keys.
-- iOS source project: requires a Mac and Xcode to build; no iOS binary is provided.
-- Self-hosting stack: Caddy HTTPS, Synapse, PostgreSQL, browser push gateway, and administrator portal.
-- Administrator portal: account and room management, branding, server health, and an action log. Available at `https://admin.YOUR_DOMAIN/` after deployment.
+## Quick install
 
-The app is **one installation per organization**. It is not a multi-tenant SaaS control plane. Changing the app name and icon in an admin portal changes that server's web branding; it does not rewrite an already installed Android APK's launcher icon.
+On a computer or VPS with **Ubuntu 24.04**, once your web address points to it:
 
-## Start here
+```sh
+curl -fsSL https://raw.githubusercontent.com/randhawa2132/anomychat/main/install.sh -o install.sh && bash install.sh
+```
 
-1. Read [who should use it and requirements](docs/REQUIREMENTS.md).
-2. Follow [server deployment](docs/DEPLOYMENT.md) to choose a permanent domain, install Ubuntu and Docker, configure DNS, and launch the stack.
-3. Create the first Matrix administrator account, then manage members at `https://admin.YOUR_DOMAIN/`.
-4. Open `https://YOUR_DOMAIN/` in a browser, or [install the generic Android APK](docs/ANDROID.md) and enter that same URL at sign-in.
-5. Configure and test [backups and recovery](docs/OPERATIONS.md) before storing important data.
+It asks for your web address, whether to set up calls, and an administrator name, then installs everything. Run it again later to update. New to servers? The [setup guide](docs/GETTING_STARTED.md) explains each step in plain words.
 
+## Documentation
+
+| I want to… | Read |
+| --- | --- |
+| Set up my own server, with no technical knowledge | **[Setup guide](docs/GETTING_STARTED.md)** |
+| Decide whether self-hosting suits my group, and compare it with Signal, WhatsApp, Telegram and Slack | [Why run your own messenger?](docs/WHY_SELF_HOST.md) |
+| Know what is protected and what is not | [Security and privacy](docs/SECURITY.md) |
+| Check hardware and software needs | [Requirements](docs/REQUIREMENTS.md) |
+| Look up deployment details and update steps | [Deployment reference](docs/DEPLOYMENT.md) |
+| Back up, restore and maintain it | [Operations](docs/OPERATIONS.md) |
+| Install or build the Android app | [Android](docs/ANDROID.md) |
+
+## Features
+
+- **Chat:** direct and group rooms, replies, reactions, @mentions, forwarding, editing, typing indicators, search, disappearing messages, voice notes, view-once media, several photos at once with a caption, and files up to 100 MB.
+- **Calls:** one-to-one voice, video and screen sharing, and group calls for up to 6 people, also picked from different rooms. Hold and resume, a second call while in a call, call back from the chat, and who is in a group call before you join.
+- **Alerts:** message, incoming call and missed call alerts that never contain message text. Android rings full-screen with Answer and Decline.
+- **App updates:** the Android app can tell you about a new version and download it from your own server.
+- **Your devices:** see every signed-in device and sign any of them out from another one.
+- **Privacy:** encrypted messages, files, room names and display names; recovery keys; emoji device verification; screenshots blocked in the Android app, and an optional fingerprint or PIN lock there. Photos lose their location before they are sent.
+- **Administration:** a web panel for accounts, rooms, password help, branding and server health.
+
+## Who it is for
+
+- **Personal:** families, friends, clubs and sports teams who want photos, plans and calls in one private place, without phone numbers.
+- **Business:** sales and field teams, shops, trades, agencies and small offices who want staff chat on their own hardware, with accounts they control.
+
+See [examples for each](docs/WHY_SELF_HOST.md#who-uses-it-and-for-what), including where it does not fit.
+
+## What you need
+
+A 64-bit computer or VPS with 2 CPU cores, 2 GB of memory and a 40 GB SSD at minimum (4 cores and 8 GB recommended), Ubuntu 24.04, and a domain name. The project itself runs on an old MSI GF63 laptop. Docker installs everything else.
 
 ## Develop on any desktop
 
@@ -36,18 +61,16 @@ npm run dev
 
 The local web client opens at `http://127.0.0.1:5173/`. Follow [local development setup](infra/local/README.md) for an isolated Synapse test server. Build the native projects with `npm run mobile:sync`. Never commit `.env`, local databases, server `data/`, signing keys, or test passwords; `.gitignore` excludes them. Copy secrets through a separate secure backup when moving machines.
 
-## Encryption at a glance
+Run `npm ci`, then `npm ci --prefix infra/local/push`, then `npm test` for the test suite.
 
-Messages in encrypted rooms use Matrix client-side encryption. Files and voice notes are encrypted in the browser before upload. Calls use WebRTC media encryption. Devices can be verified by comparing emoji, and rooms containing unverified devices are flagged. The homeserver still sees account IDs, room membership, timing, sizes, IP addresses, and other metadata. A stolen device, compromised browser, weak account password, leaked recovery key, or malicious room member can reveal content. See [how encryption works and what can go wrong](docs/SECURITY.md) for precise limits.
+## Current limits
 
-## Important current limits
-
-- Android background push requires an APK and server configured with the same Firebase project; see [Android setup](docs/ANDROID.md). iOS native push is not integrated. Browser Web Push requires opt-in and a supported installed browser app. Alerts are generic and contain no plaintext.
-- Device verification is available but not enforced: messages are still sent to unverified devices, and the app warns instead of blocking.
-- Reliable cross-network calls require the optional TURN service in [deployment instructions](docs/DEPLOYMENT.md); it must be configured and reachable through the router.
-- The administrator portal uses Matrix password sign-in without a second factor. Protect administrator accounts and limit exposure according to your risk level.
-- Disappearing messages, view-once media, and screenshot notices are client behaviors, not guarantees against copying or other Matrix clients.
-- Server backups need an off-device destination and an actual restore test. `backup.sh` alone is not disaster recovery.
+- The server's operator can see who talks to whom and when, but not normally what is said. See [Security](docs/SECURITY.md).
+- Lose both your devices and your recovery key, and old messages cannot be recovered by anyone.
+- Android background alerts need your own Firebase project. The iPhone project must be built on a Mac and has no native background alerts.
+- Browsers cannot detect every screenshot or screen recording, and nothing stops a photo taken with another camera.
+- The admin panel has no second sign-in factor. Use a strong, unique password.
+- Each installation serves one group on one machine, with no automatic failover. Backups are your responsibility.
 
 ## License
 
