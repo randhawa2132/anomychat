@@ -14,6 +14,7 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor } from "@capacitor/core";
 import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
 import { changedIdentities, acceptIdentity, requireKnownIdentities } from "./identity";
+import { recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
 import { linkParts } from "./links";
 import { addPending, dropPending, duePending } from "./expiry";
@@ -1970,7 +1971,9 @@ async function setupRecovery(passphrase?: string): Promise<void> {
   setStatus("Setting up encrypted key backup…");
   try {
     if (await crypto.getKeyBackupInfo() || await target.secretStorage.getKey()) {
-      throw new Error("Recovery data already exists. Enter its recovery key instead of replacing it.");
+      setStatus("Recovery data already exists for this account.");
+      void lostRecoveryKey();
+      return;
     }
     generatedKey = await crypto.createRecoveryKeyFromPassphrase(passphrase);
     if (!generatedKey.encodedPrivateKey) throw new Error("Could not generate a recovery key.");
@@ -1991,6 +1994,61 @@ async function setupRecovery(passphrase?: string): Promise<void> {
     temporaryRecoveryKey = null;
     if (client === target) void refreshRecoveryState(target);
   }
+}
+
+async function lostRecoveryKey(): Promise<void> {
+  const target = client;
+  const userId = target?.getUserId();
+  if (!target || !userId) return;
+  let loss: RecoveryLoss;
+  try { loss = await recoveryLoss(target); }
+  catch (error) { setStatus(`Could not check recovery: ${errorMessage(error)}`); return; }
+  if (client !== target) return;
+  const nothingLost = !loss.identity && !loss.messages;
+  const dialog = recoveryDialog(nothingLost ? "Make a new recovery key" : "Lost your recovery key?");
+  const form = element("form", "recovery-form");
+  const password = element("input");
+  password.type = "password";
+  password.autocomplete = "current-password";
+  password.placeholder = "Account password";
+  password.ariaLabel = "Account password";
+  password.required = true;
+  if (nothingLost) {
+    dialog.append(element("p", "", "This device is unlocked, so you keep all your messages. Your old recovery key stops working."));
+  } else {
+    dialog.append(
+      element("p", "", "First check your other phones and browsers. If one is still signed in and unlocked, use this option there instead and you lose nothing."),
+      element("p", "", "Starting over makes a new key. Older messages that this device cannot read now are lost for good."),
+    );
+    if (loss.identity) dialog.append(element("p", "", "Your contacts will see that your security identity changed and must accept it before they can message you. Your other devices will need the new key."));
+    form.append(password);
+  }
+  const submit = element("button", nothingLost ? "primary" : "danger-button", nothingLost ? "Make new key" : "Start over");
+  submit.type = "submit";
+  const feedback = element("p", "status");
+  form.append(submit, feedback);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = "Making a new recovery key…";
+    const auth = nothingLost ? undefined : passwordAuth(userId, password.value);
+    password.value = "";
+    try {
+      const key = await replaceRecoveryKey(target, loss, auth);
+      if (client !== target) return;
+      dialog.close();
+      setStatus("Your new recovery key is ready. Save it now.");
+      showRecoveryKey(key, "This replaces your old recovery key.");
+    } catch (error) {
+      const wrongPassword = (error as { errcode?: string }).errcode === "M_FORBIDDEN";
+      feedback.textContent = wrongPassword ? "Wrong password. Nothing was changed." : `Could not finish: ${errorMessage(error)} Try again.`;
+      submit.disabled = false;
+    } finally {
+      temporaryRecoveryKey = null;
+      if (client === target) { void refreshRecoveryState(target); scheduleTrustRefresh(); }
+    }
+  });
+  dialog.append(form);
 }
 
 function requestRecoveryKey(afterLogin = false): void {
@@ -2054,7 +2112,10 @@ function requestRecoveryKey(afterLogin = false): void {
       temporaryRecoveryKey = null;
     }
   });
-  dialog.append(form);
+  const lost = element("button", "text-button", "Lost your recovery key?");
+  lost.type = "button";
+  lost.addEventListener("click", () => { dialog.close(); void lostRecoveryKey(); });
+  dialog.append(form, lost);
   if (afterLogin) {
     const later = element("button", "text-button", "Later");
     later.type = "button";
@@ -2247,6 +2308,10 @@ function renderApp(): void {
   recovery.disabled = recoveryState === "checking" || recoveryState === "ready";
   if (recoveryState === "setup") recovery.addEventListener("click", () => recoverySetupOptions());
   if (recoveryState === "restore") recovery.addEventListener("click", () => requestRecoveryKey());
+  const lostKey = element("button", "recovery-button", recoveryState === "ready" ? "Make a new recovery key" : "Lost your recovery key?");
+  lostKey.type = "button";
+  lostKey.hidden = recoveryState !== "ready" && recoveryState !== "restore";
+  lostKey.addEventListener("click", () => void lostRecoveryKey());
   const alerts = element("button", "recovery-button", "Alerts while app is open: off");
   alerts.type = "button";
   if ("Notification" in window) {
@@ -2475,7 +2540,7 @@ function renderApp(): void {
     saveTheme.addEventListener("click", () => { localStorage.setItem(themeKey, themePreference); themeFeedback.textContent = "Appearance saved on this device."; });
     appearance.append(themeSelect, saveTheme, themeFeedback);
     const privacy = element("section", "settings-card");
-    privacy.append(element("h2", "", "Privacy & recovery"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), recovery);
+    privacy.append(element("h2", "", "Privacy & recovery"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), recovery, lostKey);
     const notificationSettings = element("section", "settings-card");
     const ringtone = element("button", "recovery-button", ringtoneEnabled() ? "Incoming call ringtone: on" : "Incoming call ringtone: off");
     ringtone.type = "button";

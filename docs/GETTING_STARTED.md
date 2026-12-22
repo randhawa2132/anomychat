@@ -140,7 +140,7 @@ Use a long password and answer **yes** to "Make admin". Then:
 2. Give each person their temporary password face to face or by phone.
 3. Ask each person to sign in, **change the password**, and **save their recovery key**.
 
-> **The recovery key matters.** Messages are encrypted, so nobody, including you, can restore someone's old messages without it.
+> **The recovery key matters.** Messages are encrypted, so nobody, including you, can restore someone's old messages without it. A device that is still signed in and unlocked can make a new key in Settings. Otherwise, **Lost your recovery key?** starts over without the old messages.
 
 Use the administrator account only for administration, and a normal account for chatting.
 
