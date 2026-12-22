@@ -58,7 +58,7 @@ async function body(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 65536) throw new Error("Request too large");
+    if (size > 65536) throw Object.assign(new Error("Request too large"), { status: 413 });
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
@@ -186,7 +186,7 @@ const server = createServer(async (request, response) => {
     json(response, 404, { error: "Not found" });
   } catch (error) {
     console.error("Push gateway request failed:", error.message);
-    json(response, error instanceof SyntaxError ? 400 : 500, { error: "Push request failed" });
+    json(response, error.status === 413 ? 413 : error instanceof SyntaxError ? 400 : 500, { error: error.status === 413 ? "Request too large" : "Push request failed" });
   }
 });
 server.listen(3000, "0.0.0.0", () => console.log("Push gateway listening on port 3000"));

@@ -5,7 +5,7 @@ import { ClientEvent, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActio
 // version in package.json because these are internal paths.
 import { decodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase";
-import { CryptoEvent, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
+import { CryptoEvent, OnlySignedDevicesIsolationMode, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
 import { CallErrorCode, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
@@ -800,6 +800,10 @@ async function connect(session: SavedSession): Promise<void> {
   });
   // Keep each device's keys across refreshes without opening another device's store.
   await next.initRustCrypto({ cryptoDatabasePrefix: session.cryptoStorePrefix ?? "matrix-js-sdk" });
+  // Encrypt only to devices their owner has signed (MSC4153). A stolen password alone
+  // then gets an attacker nothing: their new device is unsigned until it has the
+  // recovery key or is verified from one of the owner's devices.
+  next.getCrypto()?.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
   client = next;
   currentSession = session;
   void next.getProfileInfo(session.userId).then((profile) => {
@@ -1075,7 +1079,7 @@ async function ensureCrossSigning(target: MatrixClient, userId: string, options:
         ["master", "self_signing", "user_signing"].map((name) => target.secretStorage.get(`m.cross_signing.${name}`)),
       );
       if (!storedKeys || storedKeys.some((key) => !key)) {
-        setStatus("This account already has device signing. Verify this device from another of your devices, or restore your recovery key.");
+        setStatus("This device is locked until you enter your recovery key (Settings) or verify it from another of your devices.");
         return;
       }
     }
@@ -1826,7 +1830,7 @@ function requestRecoveryKey(afterLogin = false): void {
   if (!target || !crypto) return;
   const dialog = recoveryDialog(afterLogin ? "Unlock your earlier messages" : "Restore encrypted messages");
   dialog.append(element("p", "", afterLogin
-    ? "Welcome back. Enter your recovery key or 20-character phrase to read messages from before this sign-in. You can also skip and do it later in Settings, or verify this device from another one you are signed in on."
+    ? "Welcome back. Enter your recovery key or 20-character phrase to unlock this device. Until you do (or verify it from another device you are signed in on), it cannot send or receive encrypted messages — this protects you if someone else learns your password."
     : "Enter your Matrix recovery key or, if you set one up, your 20-character phrase. It stays in memory only during this restore."));
   const form = element("form", "recovery-form");
   const input = element("input");
@@ -2952,7 +2956,10 @@ async function loadMediaUrl(eventId: string, media: EncryptedMedia, mime: unknow
   if (!response.body) throw new Error("Attachment response has no body.");
   const plaintext = await decryptMedia(response.body, media, maxMediaBytes);
   if (client !== target) throw new Error("Account changed during download.");
-  const objectUrl = URL.createObjectURL(new Blob([plaintext], { type: typeof mime === "string" ? mime : "application/octet-stream" }));
+  // The sender chooses the MIME type. Only inert, previewable types keep it, so a
+  // file claiming text/html or SVG can never render as a page in this origin.
+  const safeMime = typeof mime === "string" && /^(image\/(png|jpeg|gif|webp|avif)|audio\/[\w.+-]+|video\/[\w.+-]+)(;.*)?$/i.test(mime) ? mime : "application/octet-stream";
+  const objectUrl = URL.createObjectURL(new Blob([plaintext], { type: safeMime }));
   cacheMediaUrl(eventId, objectUrl, plaintext.size);
   return objectUrl;
 }
