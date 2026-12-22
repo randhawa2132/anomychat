@@ -58,6 +58,10 @@ form_secret: "$form_secret"
 trusted_key_servers: []
 federation_domain_whitelist: []
 max_upload_size: 110M
+# Inside Docker the push gateway URL resolves to Caddy on the private edge network;
+# Synapse blocks private addresses for push unless they are allowed here.
+ip_range_allowlist:
+  - "172.18.0.0/16"
 rc_login:
   address:
     per_second: 0.2

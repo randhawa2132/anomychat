@@ -142,4 +142,8 @@ volumes:
 networks:
   database:
     internal: true
+  # Pinned for new installs: setup.sh allows this subnet for Synapse push requests.
   edge:
+    ipam:
+      config:
+      - subnet: 172.18.0.0/16
