@@ -20,7 +20,8 @@ A private messenger that a family, team or community runs on its own computer. C
 
 - **Chat:** direct and group rooms, replies, reactions, editing, typing indicators, search, disappearing messages, voice notes, view-once media, and files up to 100 MB.
 - **Calls:** one-to-one voice, video and screen sharing, and group calls for up to 6 people.
-- **Alerts:** separate "New message" and "Incoming call" alerts that never contain message text.
+- **Alerts:** message, incoming call and missed call alerts that never contain message text. Android rings full-screen with Answer and Decline.
+- **Your devices:** see every signed-in device and sign any of them out from another one.
 - **Privacy:** encrypted messages, files, room names and display names; recovery keys; emoji device verification; screenshots blocked in the Android app.
 - **Administration:** a web panel for accounts, rooms, password help, branding and server health.
 

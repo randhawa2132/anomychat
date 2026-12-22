@@ -21,8 +21,8 @@ process.env.PUBLIC_PUSH_GATEWAY_URL = "https://example.com/_matrix/push/v1/notif
 await import("./server.mjs");
 after(() => setTimeout(() => process.exit(), 50));
 
-const ring = (token, roomId) => fetch("http://127.0.0.1:3000/_push/v1/ring", {
-  method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: JSON.stringify({ roomId }),
+const ring = (token, roomId, state) => fetch("http://127.0.0.1:3000/_push/v1/ring", {
+  method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: JSON.stringify({ roomId, state }),
 }).then((response) => response.status);
 
 test("only signed-in room members can ring a room, and not repeatedly", async () => {
@@ -31,4 +31,16 @@ test("only signed-in room members can ring a room, and not repeatedly", async ()
   assert.equal(await ring("alice", "../admin"), 400);
   assert.equal(await ring("alice", "!room:example.com"), 200);
   assert.equal(await ring("alice", "!room:example.com"), 429);
+});
+
+test("only the caller of a live ring can report it missed", async () => {
+  assert.equal(await ring("alice", "!room:example.com", "nonsense"), 400);
+  assert.equal(await ring("mallory", "!room:example.com", "missed"), 403);
+  assert.equal(await ring("alice", "!room:example.com", "missed"), 200);
+});
+
+test("the mobile app may call the gateway, other websites may not", async () => {
+  const preflight = (origin) => fetch("http://127.0.0.1:3000/_push/v1/native-subscriptions", { method: "OPTIONS", headers: { Origin: origin } });
+  assert.equal((await preflight("https://localhost")).headers.get("access-control-allow-origin"), "https://localhost");
+  assert.equal((await preflight("https://evil.example")).headers.get("access-control-allow-origin"), null);
 });

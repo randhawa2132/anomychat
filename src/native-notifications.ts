@@ -1,4 +1,4 @@
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
 import type { MatrixClient } from "matrix-js-sdk";
 
@@ -108,25 +108,69 @@ export async function sendNativePushTest(client: MatrixClient, userId: string): 
   await pushJson(await fetch(endpoint(client, "/_push/v1/test"), { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ pushKey }) }));
 }
 
-/** Finds the room behind an alert's alias, made by the gateway from this device's token. */
+type AlertAction = { action: "open" | "answer" | "decline"; room: string };
+const Alerts = registerPlugin<{
+  setRooms(options: { rooms: Record<string, string> }): Promise<void>;
+  clear(): Promise<void>;
+  stopRinging(): Promise<void>;
+  fullScreenAllowed(): Promise<{ allowed: boolean }>;
+  openFullScreenSettings(): Promise<void>;
+  addListener(event: "action", listener: (action: AlertAction) => void): Promise<PluginListenerHandle>;
+}>("Alerts");
+
+/** The alias the gateway uses for a room on this device. */
+async function roomAlias(token: string, roomId: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(roomId)));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22);
+}
+
 export async function roomForAlias(userId: string, roomIds: string[], alias: string): Promise<string | null> {
   const token = localStorage.getItem(aliasKeyName(userId));
   if (!token) return null;
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey("raw", encoder.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  for (const roomId of roomIds) {
-    const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(roomId)));
-    const value = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22);
-    if (value === alias) return roomId;
-  }
+  for (const roomId of roomIds) if (await roomAlias(token, roomId) === alias) return roomId;
   return null;
 }
 
-/** Calls back with the room alias of an Android alert the user tapped. */
-export function onNativeAlertOpened(open: (alias: string) => void): void {
+let savedRooms = "";
+/** Gives the phone room names to show in alerts. They stay in this app's private storage. */
+export async function saveAlertNames(userId: string, rooms: { id: string; name: string }[]): Promise<void> {
+  const token = nativePushAvailable() && localStorage.getItem(aliasKeyName(userId));
+  if (!token) return;
+  const next = JSON.stringify([token, rooms]);
+  if (next === savedRooms) return;
+  const names: Record<string, string> = {};
+  for (const { id, name } of rooms) names[await roomAlias(token, id)] = name;
+  await Alerts.setRooms({ rooms: names });
+  savedRooms = next;
+}
+
+/** Forgets names and alerts at sign-out. A revoked session also drops its push address. */
+export async function clearNativeAlerts(revokedUserId?: string): Promise<void> {
   if (!nativePushAvailable()) return;
-  void PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
-    const alias = (action.notification.data as { room?: unknown } | undefined)?.room;
-    if (typeof alias === "string" && /^[A-Za-z0-9_-]{22}$/.test(alias)) open(alias);
-  });
+  savedRooms = "";
+  await Alerts.clear();
+  if (!revokedUserId || !nativePushEnabled(revokedUserId)) return;
+  localStorage.removeItem(keyName(revokedUserId));
+  localStorage.removeItem(aliasKeyName(revokedUserId));
+  await PushNotifications.unregister();
+}
+
+export function stopNativeRinging(): void {
+  if (nativePushAvailable()) void Alerts.stopRinging().catch(() => {});
+}
+
+/** Android 14 and later can withhold the full-screen call display. */
+export async function fullScreenCallsBlocked(): Promise<boolean> {
+  return nativePushAvailable() && !(await Alerts.fullScreenAllowed()).allowed;
+}
+
+export async function openFullScreenSettings(): Promise<void> {
+  await Alerts.openFullScreenSettings();
+}
+
+/** Calls back when an Android alert is opened, answered or declined. */
+export function onNativeAlertAction(handle: (action: AlertAction) => void): void {
+  if (nativePushAvailable()) void Alerts.addListener("action", handle);
 }

@@ -8,13 +8,13 @@ export async function createFcm(path) {
   const { project_id: projectId, client_email: email, private_key: key } = serviceAccount;
   if (!/^[a-z][a-z0-9-]{3,63}$/.test(projectId) || typeof email !== "string" || typeof key !== "string") throw new Error("Invalid Firebase service account file");
   const auth = new JWT({ email, key, scopes: ["https://www.googleapis.com/auth/firebase.messaging"] });
-  return async (registrationToken, kind = "message", room) => {
+  return async (registrationToken, kind = "message", room, video = false) => {
     const { token } = await auth.getAccessToken();
     if (!token) throw new Error("Firebase service account could not obtain an access token");
     const response = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ message: fcmPayload(registrationToken, kind, room) }),
+      body: JSON.stringify({ message: fcmPayload(registrationToken, kind, room, video) }),
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) {
@@ -27,26 +27,12 @@ export async function createFcm(path) {
   };
 }
 
-const text = {
-  message: ["New message", "Open the app to read it."],
-  call: ["Incoming call", "Tap to open the app and answer."],
-  test: ["Test alert", "Background alerts are ready on this device."],
-};
-
-/** Generic wording and a room alias only: Google never sees names, text or room IDs. */
-export function fcmPayload(registrationToken, kind = "message", room) {
-  const call = kind === "call";
-  const [title, body] = text[kind];
+/** The app builds the alert itself, so Google only sees its kind and a per-device room alias. */
+export function fcmPayload(registrationToken, kind = "message", room, video = false) {
   return {
     token: registrationToken,
-    notification: { title, body },
-    android: {
-      priority: "high",
-      // A call alert is useless once the call has stopped ringing.
-      ...(call ? { ttl: "45s" } : {}),
-      // One alert per room and kind; channels are created in MainActivity.
-      notification: { channel_id: call ? "calls" : "messages", ...(room ? { tag: `${kind}:${room}` } : {}) },
-    },
-    ...(room ? { data: { room } } : {}),
+    // A call alert is useless once the call has stopped ringing.
+    android: { priority: "high", ...(["call", "answered"].includes(kind) ? { ttl: "45s" } : {}) },
+    data: { kind, ...(room ? { room } : {}), ...(video ? { video: "1" } : {}) },
   };
 }

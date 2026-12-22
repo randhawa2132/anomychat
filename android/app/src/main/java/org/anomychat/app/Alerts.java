@@ -1,0 +1,166 @@
+package org.anomychat.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.os.Build;
+import android.service.notification.StatusBarNotification;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.Person;
+import androidx.core.content.ContextCompat;
+import java.util.UUID;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Builds every alert on the phone, so names never pass through Google or the server. */
+final class Alerts {
+    static final String ANSWER = "org.anomychat.app.ANSWER";
+    static final String DECLINE = "org.anomychat.app.DECLINE";
+    static final String OPEN = "org.anomychat.app.OPEN";
+    static final int RING_MS = 50000;
+    private static final int ID = 1;
+
+    private Alerts() {}
+
+    static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences("alerts", Context.MODE_PRIVATE);
+    }
+
+    static NotificationManager manager(Context context) {
+        return context.getSystemService(NotificationManager.class);
+    }
+
+    /** The web app reads these channels to tell whether this build includes Firebase. */
+    static void createChannels(Context context) {
+        boolean firebase = context.getResources().getIdentifier("google_app_id", "string", context.getPackageName()) != 0;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !firebase) return;
+        NotificationChannel messages = new NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH);
+        messages.enableVibration(true);
+        NotificationChannel calls = new NotificationChannel("calls", "Calls", NotificationManager.IMPORTANCE_HIGH);
+        calls.setVibrationPattern(new long[] { 0, 800, 400, 800, 400, 800 });
+        calls.enableVibration(true);
+        calls.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build());
+        manager(context).createNotificationChannel(messages);
+        manager(context).createNotificationChannel(calls);
+    }
+
+    static String name(Context context, String room) {
+        try { return new JSONObject(prefs(context).getString("rooms", "{}")).optString(room, ""); }
+        catch (JSONException error) { return ""; }
+    }
+
+    /** Only this app knows the key, so another app cannot open it and answer a call. */
+    static String key(Context context) {
+        String key = prefs(context).getString("key", null);
+        if (key == null) {
+            key = UUID.randomUUID().toString();
+            prefs(context).edit().putString("key", key).apply();
+        }
+        return key;
+    }
+
+    static Intent appIntent(Context context, String action, String room) {
+        return new Intent(context, MainActivity.class).setAction(action)
+            .putExtra("room", room).putExtra("key", key(context))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+    }
+
+    private static PendingIntent open(Context context, String action, String room) {
+        return PendingIntent.getActivity(context, (action + room).hashCode(), appIntent(context, action, room), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static NotificationCompat.Builder builder(Context context, String channel, String title, String text) {
+        return new NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_notify)
+            .setColor(ContextCompat.getColor(context, R.color.ic_launcher_background))
+            .setContentTitle(title).setContentText(text)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true);
+    }
+
+    /** Phones set to hide sensitive content show this on the lock screen instead. */
+    private static Notification generic(Context context, String channel, String title) {
+        return builder(context, channel, title, context.getString(R.string.app_name)).build();
+    }
+
+    static void showMessage(Context context, String room) {
+        String name = name(context, room);
+        int count = prefs(context).getInt("count:" + room, 0) + 1;
+        prefs(context).edit().putInt("count:" + room, count).apply();
+        String text = count == 1 ? "New message" : count + " new messages";
+        manager(context).notify("message:" + room, ID, builder(context, "messages", name.isEmpty() ? text : name, name.isEmpty() ? "Open the app to read it." : text)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setNumber(count)
+            .setPublicVersion(generic(context, "messages", text))
+            .setContentIntent(open(context, OPEN, room)).build());
+    }
+
+    static void showTest(Context context) {
+        manager(context).notify("test", ID, builder(context, "messages", "Test alert", "Background alerts are ready on this phone.")
+            .setDefaults(NotificationCompat.DEFAULT_ALL).setContentIntent(open(context, OPEN, "")).build());
+    }
+
+    static void showCall(Context context, String room, boolean video) {
+        String name = name(context, room);
+        String title = video ? "Incoming video call" : "Incoming voice call";
+        Intent screen = new Intent(context, IncomingCallActivity.class)
+            .putExtra("room", room).putExtra("video", video).putExtra("until", System.currentTimeMillis() + RING_MS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent fullScreen = PendingIntent.getActivity(context, ("screen" + room).hashCode(), screen, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent decline = PendingIntent.getBroadcast(context, room.hashCode(), new Intent(context, DeclineReceiver.class).setAction(DECLINE).putExtra("room", room), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Person caller = new Person.Builder().setName(name.isEmpty() ? context.getString(R.string.app_name) : name).setImportant(true).build();
+        Notification call = builder(context, "calls", title, name)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, open(context, ANSWER, room)).setIsVideo(video))
+            .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+            .setVibrate(new long[] { 0, 800, 400, 800, 400, 800 })
+            .setOngoing(true).setAutoCancel(false)
+            .setTimeoutAfter(RING_MS)
+            .setPublicVersion(generic(context, "calls", title))
+            .setContentIntent(fullScreen)
+            .setFullScreenIntent(fullScreen, true).build();
+        // Repeats the ringtone until the call is answered, declined or stops.
+        call.flags |= Notification.FLAG_INSISTENT;
+        manager(context).notify("call:" + room, ID, call);
+    }
+
+    static void showMissed(Context context, String room) {
+        stopCall(context, room);
+        String name = name(context, room);
+        manager(context).notify("missed:" + room, ID, builder(context, "messages", name.isEmpty() ? "Missed call" : name, name.isEmpty() ? "Tap to open the chat." : "Missed call")
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setPublicVersion(generic(context, "messages", "Missed call"))
+            .setContentIntent(open(context, OPEN, room)).build());
+    }
+
+    static void stopCall(Context context, String room) {
+        manager(context).cancel("call:" + room, ID);
+        IncomingCallActivity.close(room);
+    }
+
+    static void stopAllCalls(Context context) {
+        for (StatusBarNotification shown : manager(context).getActiveNotifications()) {
+            if (shown.getTag() != null && shown.getTag().startsWith("call:")) manager(context).cancel(shown.getTag(), shown.getId());
+        }
+        IncomingCallActivity.close(null);
+    }
+
+    /** Opening the app clears what it is about to show. */
+    static void clearAll(Context context) {
+        manager(context).cancelAll();
+        IncomingCallActivity.close(null);
+        SharedPreferences.Editor editor = prefs(context).edit();
+        for (String entry : prefs(context).getAll().keySet()) if (entry.startsWith("count:")) editor.remove(entry);
+        editor.apply();
+    }
+}

@@ -2,25 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fcmPayload } from "./fcm.mjs";
 
-test("Android push includes only generic notification text", () => {
-  const message = fcmPayload("device-token");
-  assert.equal(message.token, "device-token");
-  assert.deepEqual(Object.keys(message), ["token", "notification", "android"]);
-  assert.equal(message.notification.title, "New message");
-  assert.equal(message.android.priority, "high");
-  assert.equal(message.android.notification.channel_id, "messages");
+test("Android push carries only the kind and the room alias", () => {
+  assert.deepEqual(fcmPayload("device-token"), { token: "device-token", android: { priority: "high" }, data: { kind: "message" } });
+  assert.deepEqual(fcmPayload("device-token", "message", "alias").data, { kind: "message", room: "alias" });
 });
 
-test("Android push carries only the room alias, grouped per room", () => {
-  const message = fcmPayload("device-token", "message", "alias");
-  assert.deepEqual(message.data, { room: "alias" });
-  assert.equal(message.android.notification.tag, "message:alias");
-});
-
-test("call alerts ring on their own channel and expire", () => {
-  const message = fcmPayload("device-token", "call", "alias");
-  assert.equal(message.notification.title, "Incoming call");
-  assert.equal(message.android.notification.channel_id, "calls");
-  assert.equal(message.android.notification.tag, "call:alias");
+test("call alerts expire with the call", () => {
+  const message = fcmPayload("device-token", "call", "alias", true);
+  assert.deepEqual(message.data, { kind: "call", room: "alias", video: "1" });
   assert.equal(message.android.ttl, "45s");
+  assert.equal(fcmPayload("device-token", "missed", "alias").android.ttl, undefined);
 });

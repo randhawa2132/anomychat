@@ -1,12 +1,12 @@
 import * as sdk from "matrix-js-sdk";
-import { ClientEvent, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActionName, RoomEvent, RoomMemberEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
+import { ClientEvent, Direction, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActionName, RoomEvent, RoomMemberEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 // The SDK does not re-export its crypto, WebRTC or message-content types from the
 // package root, so those paths stay deep. matrix-js-sdk is pinned to an exact
 // version in package.json because these are internal paths.
 import { decodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase";
 import { CryptoEvent, OnlySignedDevicesIsolationMode, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
-import { CallErrorCode, CallState } from "matrix-js-sdk/lib/webrtc/call";
+import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
 import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallLive, groupCallState, inGroupCall, joinGroupCall, leaveGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
@@ -19,8 +19,8 @@ import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey
 import { linkParts } from "./links";
 import { addPending, dropPending, duePending } from "./expiry";
 import { decryptMedia, encryptMedia, mediaProof, sameOriginMediaUrl, type EncryptedMedia } from "./media";
-import { disableWebPush, enableWebPush, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
-import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, onNativeAlertOpened, roomForAlias, sendNativePushTest, setNativePushOptOut, startNativePush } from "./native-notifications";
+import { disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
+import { clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
 import { absorbPrivateMeta, clearPrivateMeta, loadPrivateMeta, migratePlaintextMeta, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
@@ -92,15 +92,29 @@ root.addEventListener("focusout", (event) => {
 }, true);
 function renderFromSync(): void {
   if (activeSection === "settings" || sdkRenderQueued) return;
+  scheduleAlertNames();
   // Don't steal focus from the search box mid-word.
   if (document.activeElement?.getAttribute("aria-label") === "Search messages") { sdkRenderPending = true; return; }
   sdkRenderQueued = true;
-  requestAnimationFrame(() => {
+  // During a call the chat behind it updates once a second, which keeps the video smooth.
+  const next = activeCall || inGroupCall() ? (run: () => void) => setTimeout(run, 1000) : requestAnimationFrame;
+  next(() => {
     sdkRenderQueued = false;
     if (activeSection === "settings") return;
     sdkRenderPending = false;
     renderApp();
   });
+}
+let alertNamesTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleAlertNames(): void {
+  if (alertNamesTimer || !nativePushAvailable()) return;
+  alertNamesTimer = setTimeout(() => {
+    alertNamesTimer = null;
+    const userId = currentSession?.userId;
+    if (!client || !userId) return;
+    const rooms = client.getRooms().filter((room) => room.getMyMembership() === "join").map((room) => ({ id: room.roomId, name: roomTitle(room, userId) }));
+    void saveAlertNames(userId, rooms).catch(() => {});
+  }, 3000);
 }
 let displayNameDraft: string | null = null;
 let ownDisplayName: string | null = null;
@@ -831,7 +845,14 @@ function renderLogin(): void {
       }
       const baseUrl = server.origin + server.pathname.replace(/\/$/, "");
       const loginClient = sdk.createClient({ baseUrl });
-      const response = await loginClient.loginWithPassword(userInput.value.trim(), passInput.value);
+      const typedName = userInput.value.trim();
+      const response = await loginClient.loginRequest({
+        type: "m.login.password",
+        // "@alice" without a server is not a full address.
+        identifier: { type: "m.id.user", user: typedName.includes(":") ? typedName : typedName.replace(/^@/, "") },
+        password: passInput.value,
+        initial_device_display_name: deviceName(),
+      });
       if (!response.access_token || !response.device_id || !response.user_id) {
         throw new Error("The server did not return a complete device session.");
       }
@@ -918,7 +939,12 @@ async function connect(session: SavedSession): Promise<void> {
     if (state === "ERROR") setStatus("Connection interrupted. Retrying…");
     // Every sync lands here, so leave other messages readable for a while.
     else if ((state === "PREPARED" || state === "SYNCING") && (state === "PREPARED" || statusText.startsWith("Connection interrupted") || Date.now() - statusAt > 8000)) setStatus("Connected");
-    if (state === "PREPARED") { readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); if (pendingAlertRoom) openAlertRoom(pendingAlertRoom); if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
+    // Retried on each sync until the alert's room has loaded.
+    if (state === "PREPARED" || state === "SYNCING") {
+      if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
+      if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
+    }
+    if (state === "PREPARED") { readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -957,7 +983,7 @@ async function connect(session: SavedSession): Promise<void> {
   // Token revoked (password change, admin reset): back to sign-in.
   next.on(HttpApiEvent.SessionLoggedOut, () => {
     if (client !== next) return;
-    void signOut({ revoked: true }).then(() => setStatus("This device was signed out (password changed or removed by an administrator). Sign in again."));
+    void signOut({ revoked: true });
   });
   next.on(UserEvent.Presence, (_event, user) => {
     presenceCache.set(user.userId, { presence: user.presence, lastSeen: user.currentlyActive ? Date.now() : user.getLastActiveTs() || undefined });
@@ -997,6 +1023,7 @@ async function connect(session: SavedSession): Promise<void> {
   renderApp();
   void refreshWebPush(next, session.userId, brandName).catch((error) => setStatus(`Background alerts need attention: ${errorMessage(error)}`));
   void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
+  void nameThisDevice(next, session.deviceId).catch(() => {});
   void refreshRecoveryState(next);
 }
 
@@ -1008,11 +1035,32 @@ async function updateCallLevels(target: MatrixClient): Promise<void> {
   }
 }
 
+/** Whether a call has already ended or been answered, so opening the app never rings for it again. */
+async function callIsOver(target: MatrixClient, invite: MatrixEvent, fresh: boolean): Promise<boolean> {
+  const roomId = invite.getRoomId()!;
+  const timeline = target.getRoom(roomId)?.getLiveTimeline().getEvents() ?? [];
+  let events = timeline.slice(timeline.indexOf(invite) + 1);
+  if (fresh) {
+    // Just after opening, the first sync can be an old copy that stops partway through a call.
+    const recent = await target.createMessagesRequest(roomId, null, 30, Direction.Backward).catch(() => null);
+    if (recent) events = recent.chunk.map(target.getEventMapper({ preventReEmit: true }));
+  }
+  const callId = invite.getContent().call_id;
+  for (const event of events) {
+    await target.decryptEventIfNeeded(event).catch(() => {});
+    if (!event.isEncrypted() || event.getContent().call_id !== callId) continue;
+    const type = event.getType();
+    if (type === "m.call.hangup" || type === "m.call.reject" || (type === "m.call.answer" && event.getSender() === target.getUserId())) return true;
+  }
+  return false;
+}
+
 /** Drops call events the server could have written itself, and 1:1 calls in group rooms. */
 function guardCallEvents(target: MatrixClient): void {
   const handler = target.callEventHandler as unknown as { handleCallEvent(event: MatrixEvent): Promise<void> } | undefined;
   if (!handler) return;
   const handle = handler.handleCallEvent.bind(handler);
+  const startedAt = Date.now();
   handler.handleCallEvent = async (event) => {
     if (!event.isEncrypted() || event.isDecryptionFailure()) return;
     const roomId = event.getRoomId();
@@ -1021,7 +1069,7 @@ function guardCallEvents(target: MatrixClient): void {
       const group = target.groupCallEventHandler?.getGroupCallById(event.getContent().conf_id);
       if (group?.room.getMember(event.getSender() || "")?.membership !== "join") return;
     }
-    if (roomId && event.getType() === "m.call.invite" && target.getRoom(roomId)?.getJoinedMemberCount() !== 2) return;
+    if (roomId && event.getType() === "m.call.invite" && (target.getRoom(roomId)?.getJoinedMemberCount() !== 2 || await callIsOver(target, event, Date.now() - startedAt < 30000))) return;
     await handle(event);
   };
 }
@@ -1204,6 +1252,20 @@ function inviteForm(roomId: string): void {
 // devices by comparing emoji (SAS).
 
 /** Password re-auth for uploading cross-signing keys, including the 401 challenge. */
+/** A plain name for device lists, such as "Chrome on Windows". */
+function deviceName(): string {
+  if (Capacitor.isNativePlatform()) return Capacitor.getPlatform() === "ios" ? "iPhone app" : "Android app";
+  const agent = navigator.userAgent;
+  const browser = /Edg\//.test(agent) ? "Edge" : /Firefox\//.test(agent) ? "Firefox" : /Chrome\//.test(agent) ? "Chrome" : /Safari\//.test(agent) ? "Safari" : "Browser";
+  const system = /Android/.test(agent) ? "Android" : /iPhone|iPad/.test(agent) ? "iPhone" : /Windows/.test(agent) ? "Windows" : /Mac OS/.test(agent) ? "Mac" : /Linux/.test(agent) ? "Linux" : "";
+  return system ? `${browser} on ${system}` : browser;
+}
+
+/** Names devices signed in before names were set. */
+async function nameThisDevice(target: MatrixClient, deviceId: string): Promise<void> {
+  if (!(await target.getDevice(deviceId)).display_name) await target.setDeviceDetails(deviceId, { display_name: deviceName() });
+}
+
 function passwordAuth(userId: string, password: string) {
   return async (makeRequest: (auth: sdk.AuthDict | null) => Promise<void>): Promise<void> => {
     try {
@@ -1299,7 +1361,8 @@ async function refreshRoomTrust(roomId: string): Promise<void> {
       for (const deviceId of userDevices.keys()) {
         if (userId === ownId && deviceId === currentSession?.deviceId) continue;
         const status = await crypto.getDeviceVerificationStatus(userId, deviceId);
-        if (!status?.isVerified()) { unverified.push(userId); break; }
+        // Devices their owner never confirmed cannot read new messages, so they are not a warning.
+        if (status?.signedByOwner && !status.isVerified()) { unverified.push(userId); break; }
       }
     }
     if (client !== target) return;
@@ -1425,40 +1488,92 @@ async function showDevices(): Promise<void> {
   dialog.append(status);
   try {
     const crypto = target.getCrypto();
-    const response = await target.getDevices();
+    const [response, signingReady, keys] = await Promise.all([
+      target.getDevices(),
+      crypto?.isCrossSigningReady() ?? false,
+      crypto?.getUserDeviceInfo([session.userId], true).then((all) => all.get(session.userId)),
+    ]);
+    const rows = await Promise.all(response.devices.map(async (device) => ({ device, trust: await crypto?.getDeviceVerificationStatus(session.userId, device.device_id) })));
     if (client !== target) { dialog.close(); return; }
-    const signingReady = crypto ? await crypto.isCrossSigningReady() : false;
-    if (client !== target) { dialog.close(); return; }
-    status.textContent = `${response.devices.length} registered device(s). Verify each of your devices; an administrator can revoke a lost one.`;
-    if (!signingReady) {
-      dialog.append(element("p", "setting-feedback", "Device signing is not available on this device yet. Verify this device from another of your devices, or restore your recovery key, before verifying others."));
-    }
+    rows.sort((a, b) => Number(b.device.device_id === session.deviceId) - Number(a.device.device_id === session.deviceId) || Number(b.device.last_seen_ts ?? 0) - Number(a.device.last_seen_ts ?? 0));
+    const others = rows.map((row) => row.device.device_id).filter((id) => id !== session.deviceId);
+    status.textContent = others.length ? "Sign out any device you no longer use or do not recognize." : "This is your only signed-in device.";
+    if (!signingReady) dialog.append(element("p", "setting-feedback", "This device is still locked. Enter your recovery key in Settings, or verify it from another of your devices."));
     const list = element("ul", "member-list");
-    for (const device of response.devices) {
-      const item = element("li", "member-row");
+    for (const { device, trust } of rows) {
       const own = device.device_id === session.deviceId;
+      const item = element("li", "member-row");
       const label = element("span", "", `${device.display_name || "Unnamed device"} · ${device.device_id}${own ? " (this device)" : ""}`);
       const lastSeen = Number(device.last_seen_ts);
-      if (Number.isFinite(lastSeen) && lastSeen > 0) label.append(element("small", "", `Last active ${new Date(lastSeen).toLocaleString()}`));
-      const verified = crypto ? Boolean((await crypto.getDeviceVerificationStatus(session.userId, device.device_id))?.isVerified()) : false;
-      if (client !== target) { dialog.close(); return; }
-      label.append(element("small", verified ? "trust-verified" : "trust-unverified", trustLabel(verified, true)));
+      if (lastSeen > 0) label.append(element("small", "", `Last active ${new Date(lastSeen).toLocaleString()}`));
+      if (trust?.isVerified()) label.append(element("small", "trust-verified", "✓ Verified"));
+      else if (!keys?.has(device.device_id)) label.append(element("small", "muted", "No encryption keys: cannot read messages"));
+      else label.append(element("small", "trust-unverified", trust?.signedByOwner ? "⚠ Not verified by this device" : "⚠ Not verified: cannot read new messages"));
       item.append(label);
-      if (!verified && !own && signingReady) {
+      const actions = element("div", "device-actions");
+      if (!own && signingReady && keys?.has(device.device_id) && !trust?.isVerified()) {
         const verify = element("button", "text-button", "Verify");
         verify.type = "button";
         verify.ariaLabel = `Verify device ${device.device_id}`;
         verify.addEventListener("click", () => { dialog.close(); void startDeviceVerification(session.userId, device.device_id); });
-        item.append(verify);
+        actions.append(verify);
       }
+      const remove = element("button", "text-button", "Sign out");
+      remove.type = "button";
+      remove.ariaLabel = `Sign out device ${device.device_id}`;
+      remove.addEventListener("click", () => { dialog.close(); if (own) void confirmSignOut(); else signOutDevices([device.device_id], device.display_name || device.device_id); });
+      actions.append(remove);
+      item.append(actions);
       list.append(item);
     }
     dialog.append(list);
+    if (others.length > 1) {
+      const all = element("button", "danger-button", "Sign out all other devices");
+      all.type = "button";
+      all.addEventListener("click", () => { dialog.close(); signOutDevices(others, `${others.length} other devices`); });
+      dialog.append(all);
+    }
   } catch (error) { status.textContent = `Could not load devices: ${errorMessage(error)}`; }
-  const done = element("button", "primary", "Close");
-  done.type = "button";
-  done.addEventListener("click", () => dialog.close());
-  dialog.append(done);
+}
+
+/** Signs out other devices after checking the password. */
+function signOutDevices(deviceIds: string[], name: string): void {
+  const target = client;
+  const userId = currentSession?.userId;
+  if (!target || !userId) return;
+  const dialog = recoveryDialog(`Sign out ${name}?`);
+  dialog.append(element("p", "", "It loses access at once, stops getting alerts, and erases its messages and keys the next time it connects. Enter your password to confirm."));
+  const form = element("form", "recovery-form");
+  const password = element("input");
+  password.type = "password";
+  password.autocomplete = "current-password";
+  password.placeholder = password.ariaLabel = "Account password";
+  password.required = true;
+  const submit = element("button", "danger-button", "Sign out");
+  submit.type = "submit";
+  const feedback = element("p", "status");
+  form.append(password, submit, feedback);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    feedback.textContent = "Signing out…";
+    const auth = passwordAuth(userId, password.value);
+    password.value = "";
+    try {
+      await auth(async (dict) => { await target.deleteMultipleDevices(deviceIds, dict ?? undefined); });
+      await Promise.all(deviceIds.map((id) => forgetDeviceAlerts(target, id)));
+      if (client !== target) return;
+      dialog.close();
+      setStatus(deviceIds.length === 1 ? "Device signed out." : `${deviceIds.length} devices signed out.`);
+      scheduleTrustRefresh();
+      void showDevices();
+    } catch (error) {
+      feedback.textContent = (error as { errcode?: string }).errcode === "M_FORBIDDEN" ? "Wrong password. Nothing was changed." : `Could not sign out: ${errorMessage(error)}`;
+      submit.disabled = false;
+    }
+  });
+  dialog.append(form);
+  password.focus();
 }
 
 function roomDetails(roomId: string): void {
@@ -1540,9 +1655,12 @@ function roomDetails(roomId: string): void {
     for (const [userId, devices] of deviceLists) {
       if (!dialog.open || client !== target) return;
       const rows: HTMLElement[] = [];
+      let locked = 0;
       for (const [deviceId, device] of allDevices.get(userId) || []) {
         if (userId === session.userId && deviceId === session.deviceId) continue;
-        const verified = (await crypto.getDeviceVerificationStatus(userId, deviceId))?.isVerified() || false;
+        const trust = await crypto.getDeviceVerificationStatus(userId, deviceId);
+        if (!trust?.signedByOwner) { locked++; continue; }
+        const verified = trust.isVerified();
         const row = element("div", "room-device-row");
         row.append(element("small", verified ? "trust-verified" : "trust-unverified", `${device.displayName || deviceId} · ${verified ? "Verified" : "Unverified"}`));
         if (!verified) {
@@ -1554,6 +1672,7 @@ function roomDetails(roomId: string): void {
         }
         rows.push(row);
       }
+      if (locked) rows.push(element("small", "muted", `${locked} old or unconfirmed sign-in${locked === 1 ? "" : "s"}: cannot read new messages`));
       devices.replaceChildren(...(rows.length ? rows : [element("small", "trust-verified", "No other devices to verify")]));
     }
   }).catch(() => { for (const devices of deviceLists.values()) devices.textContent = "Device list unavailable. Try again after reconnecting."; });
@@ -1660,12 +1779,16 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   ringButton.addEventListener("click", () => {
     void startRingtone().then((started) => { ringButton.hidden = started; });
   });
-  if (incoming && ringtoneEnabled()) {
+  // In the background the phone's own call alert rings instead.
+  const ring = () => {
+    if (!incoming || !ringtoneEnabled() || call.state !== CallState.Ringing || (document.hidden && nativePushEnabled(currentSession?.userId || ""))) return;
     void startRingtone().then((started) => {
       if (activeCall !== call || call.state !== CallState.Ringing) { stopRingtone(); return; }
       ringButton.hidden = started;
     });
-  }
+  };
+  ring();
+  document.addEventListener("visibilitychange", ring);
   const remote = document.createElement(video ? "video" : "audio");
   remote.autoplay = true;
   remote.controls = false;
@@ -1733,7 +1856,12 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   play.hidden = true;
   const startPlayback = async () => {
     try { await remote.play(); play.hidden = true; }
-    catch { play.hidden = false; feedback.textContent = "Tap Play call media to start video and audio."; }
+    catch (error) {
+      // Other errors only mean the stream was replaced while starting.
+      if ((error as Error).name !== "NotAllowedError") return;
+      play.hidden = false;
+      feedback.textContent = "Tap Play media to hear and see the call.";
+    }
   };
   play.addEventListener("click", () => void startPlayback());
   remote.addEventListener("playing", () => { play.hidden = true; });
@@ -1795,10 +1923,13 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   end.addEventListener("click", () => {
     stopRingtone();
     ringButton.hidden = true;
-    if (incoming && call.state === CallState.Ringing) call.reject();
+    if (incoming && call.state === CallState.Ringing) { call.reject(); stopOtherRinging(); }
     else call.hangup(CallErrorCode.UserHangup, false);
     dialog.close();
   });
+  const callClient = client;
+  /** Stops this account's other phones and browsers from ringing. */
+  const stopOtherRinging = () => { stopNativeRinging(); if (callClient) void ringRoom(callClient, call.roomId, { state: "answered" }); };
   let answer: HTMLButtonElement | undefined;
   if (incoming) {
     const answerButton = element("button", "answer-button", video ? "Answer video" : "Answer voice");
@@ -1811,6 +1942,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       answerButton.hidden = true;
       updateControl(end, "End call", "phone", "End");
       feedback.textContent = "Connecting…";
+      stopOtherRinging();
       try { await call.answer(true, video); }
       catch (error) {
         feedback.textContent = `Call failed: ${errorMessage(error)}`;
@@ -1818,6 +1950,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       }
     });
     controls.append(answerButton);
+    ringingCall = { roomId: call.roomId, answer: () => answerButton.click(), decline: () => end.click() };
   }
   controls.append(play, mic);
   if (video) {
@@ -1845,10 +1978,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       if (sharedScreen.srcObject !== (screenStream || null)) sharedScreen.srcObject = screenStream || null;
       if (screenStream) void sharedScreen.play().catch(() => { play.hidden = false; });
     }
-    if (remoteStream) {
-      if (remote.paused) play.hidden = false;
-      void startPlayback();
-    }
+    if (remoteStream && remote.paused) void startPlayback();
   };
   remote.addEventListener("click", () => void startPlayback());
   call.on(sdk.CallEvent.FeedsChanged, refreshMedia);
@@ -1873,6 +2003,8 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   });
   dialog.addEventListener("close", () => {
     stopRingtone();
+    document.removeEventListener("visibilitychange", ring);
+    if (ringingCall?.roomId === call.roomId) ringingCall = null;
     if (activeCall === call) {
       activeCall = null;
       if (incoming && call.state === CallState.Ringing) call.reject();
@@ -1880,6 +2012,20 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     }
   });
   refreshMedia();
+  if (incoming && wantedCall && wantedCall.roomId === call.roomId && Date.now() < wantedCall.until) { wantedCall = null; ringingCall?.answer(); }
+}
+
+let ringingCall: { roomId: string; answer: () => void; decline: () => void } | null = null;
+// A call answered from an alert before this app had loaded it.
+let wantedCall: { roomId: string; until: number } | null = null;
+
+function answerFromAlert(roomId: string): void {
+  if (ringingCall?.roomId === roomId) { ringingCall.answer(); return; }
+  if (activeCall) return;
+  const wanted = { roomId, until: Date.now() + 20000 };
+  wantedCall = wanted;
+  setStatus("Connecting the call…");
+  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); } }, 20000);
 }
 
 async function startCall(roomId: string, video: boolean): Promise<void> {
@@ -1891,10 +2037,16 @@ async function startCall(roomId: string, video: boolean): Promise<void> {
   const call = target.createCall(roomId);
   if (!call) { setStatus("Could not create a call in this browser."); return; }
   showCall(call, false, video);
+  let picked = false;
+  let ringing: Promise<void> | null = null;
+  call.on(sdk.CallEvent.State, (state) => {
+    if (state === CallState.Connecting || state === CallState.Connected) picked = true;
+    else if (state === CallState.Ended && ringing && !picked && call.hangupParty !== CallParty.Remote) void ringing.then(() => ringRoom(target, roomId, { state: "missed" }));
+  });
   try {
     if (video) await call.placeVideoCall();
     else await call.placeVoiceCall();
-    void ringRoom(target, roomId);
+    if (call.state !== CallState.Ended) ringing = ringRoom(target, roomId, { video });
   } catch (error) {
     if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
     setStatus(`Call failed: ${errorMessage(error)}`);
@@ -2153,6 +2305,7 @@ async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
     try { await disableNativePush(old, owner); }
     catch { /* A failed removal can be retried from Android settings. */ }
   }
+  await clearNativeAlerts(options.revoked ? owner : undefined).catch(() => {});
   if (activeCall) activeCall.hangup(CallErrorCode.UserHangup, false);
   if (activeVoiceRecorder?.state === "recording") activeVoiceRecorder.stop();
   activeVoiceStream?.getTracks().forEach((track) => track.stop());
@@ -2194,12 +2347,44 @@ async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
   if (!options.revoked) {
     try { await old?.logout(true); } catch { revokeFailed = true; }
   }
-  // Wipe this device's encryption keys and cached rooms.
-  try { await old?.clearStores({ cryptoDatabasePrefix: oldSession?.cryptoStorePrefix ?? "matrix-js-sdk" }); }
-  catch (error) { console.warn("Could not clear the local encrypted store", error); }
   if (owner) forgetLocalUserData(owner);
-  setStatus(revokeFailed ? "Signed out on this device. The server could not be reached, so ask an administrator to remove this device if it was lost." : "");
+  const note = options.revoked ? "This device was signed out, by a password change, another of your devices or an administrator. Sign in again."
+    : revokeFailed ? "Signed out on this device. The server could not be reached, so sign this device out from another one if it was lost." : "";
+  for (const dialog of document.querySelectorAll("dialog")) dialog.close();
   renderLogin();
+  setStatus(note);
+  // Wipe this device's encryption keys and cached rooms.
+  const prefix = oldSession?.cryptoStorePrefix ?? "matrix-js-sdk";
+  localStorage.setItem(wipeKey, JSON.stringify([...pendingWipes(), prefix]));
+  const wiped = await Promise.race([
+    Promise.resolve(old?.clearStores({ cryptoDatabasePrefix: prefix })).then(() => true, () => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+  ]);
+  if (wiped) { finishWipe(prefix); return; }
+  // Something still holds the key store open; it is erased while the page reloads.
+  if (currentSession) return;
+  if (note) sessionStorage.setItem(noteKey, note);
+  location.reload();
+}
+
+const wipeKey = "anomychat-wipe-v1";
+const noteKey = "anomychat-signed-out-note";
+function pendingWipes(): string[] {
+  try { return JSON.parse(localStorage.getItem(wipeKey) || "[]") as string[]; } catch { return []; }
+}
+function finishWipe(prefix: string): void {
+  const left = pendingWipes().filter((item) => item !== prefix);
+  if (left.length) localStorage.setItem(wipeKey, JSON.stringify(left)); else localStorage.removeItem(wipeKey);
+}
+/** Erases key stores that a sign-out could not finish erasing. */
+function finishPendingWipes(): void {
+  for (const prefix of new Set(pendingWipes())) {
+    const removed = ["matrix-sdk-crypto", "matrix-sdk-crypto-meta"].map((name) => new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(`${prefix}::${name}`);
+      request.onsuccess = () => resolve();
+    }));
+    void Promise.all(removed).then(() => finishWipe(prefix));
+  }
 }
 
 /** Removes per-account keys (viewed-once, expiry, clear times, alert state) for a signed-out user. */
@@ -2364,6 +2549,11 @@ function renderApp(): void {
     catch (error) { pushFeedbackText = `Test alert failed: ${errorMessage(error)}`; }
     if (client === target) renderApp();
   });
+  const fullScreen = element("button", "recovery-button", "Allow full-screen calls");
+  fullScreen.type = "button";
+  fullScreen.hidden = true;
+  fullScreen.addEventListener("click", () => void openFullScreenSettings());
+  if (activeSection === "settings") void fullScreenCallsBlocked().then((blocked) => { fullScreen.hidden = !blocked; }).catch(() => {});
   const header = element("div", "section-header");
   header.append(element("h2", "", "Rooms"));
   const create = element("button", "icon-button", "+");
@@ -2555,7 +2745,7 @@ function renderApp(): void {
       if (!started) { setStatus("Browser audio is blocked. Tap Test ringtone again after interacting with the page."); testRingtone.disabled = false; return; }
       setTimeout(() => { stopRingtone(); testRingtone.disabled = false; }, 4800);
     });
-    notificationSettings.append(element("h2", "", "Notifications"), element("p", "", "Background push sends a generic alert without message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone, typingToggle);
+    notificationSettings.append(element("h2", "", "Notifications"), element("p", "", "Alerts never contain message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, fullScreen, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone, typingToggle);
     if (!pushAvailable) notificationSettings.append(element("p", "setting-feedback", "Background push needs the HTTPS website in a supported browser."));
     const about = element("section", "settings-card");
     const aboutName = element("h2", "", brandName);
@@ -2692,7 +2882,7 @@ function renderApp(): void {
             try {
               await requireKnownIdentities(target, room);
               if (!roomAllowsCalls(target, room, ownId) && !await allowCallsInRoom(target, room)) { setStatus("Ask a room admin to allow calls in this room."); return; }
-              if (await joinGroupCall(target, room, video, roomTitle(room, ownId), (userId) => senderName(room, userId), setStatus) && !live) void ringRoom(target, room.roomId);
+              if (await joinGroupCall(target, room, video, roomTitle(room, ownId), (userId) => senderName(room, userId), setStatus) && !live) void ringRoom(target, room.roomId, { video });
             } catch (error) { setStatus(`Call failed: ${errorMessage(error)}`); }
           });
           roomActions.append(callButton);
@@ -3503,21 +3693,24 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
 // Open the room of a tapped alert (cold start, open app, or Android).
 let pendingAlertAlias: string | null = null;
 /** Android alerts name a room by an alias only this device can match. */
-async function openAlertAlias(alias: string): Promise<void> {
+async function openAlertAlias(alias: string, answer = false): Promise<void> {
   pendingAlertAlias = alias;
+  pendingAlertAnswer = answer;
   if (!client || !currentSession) return;
   const roomId = await roomForAlias(currentSession.userId, client.getRooms().map((room) => room.roomId), alias);
   if (!roomId) return;
   pendingAlertAlias = null;
-  openAlertRoom(roomId);
+  openAlertRoom(roomId, answer);
 }
+let pendingAlertAnswer = new URLSearchParams(location.search).get("answer") === "1";
 let pendingAlertRoom: string | null = new URLSearchParams(location.search).get("room");
 if (pendingAlertRoom) history.replaceState(null, "", location.pathname);
-function openAlertRoom(roomId: string): void {
+function openAlertRoom(roomId: string, answer = false): void {
   if (!roomId.startsWith("!")) return;
   const room = client?.getRoom(roomId);
-  if (!room || room.getMyMembership() !== "join") { pendingAlertRoom = roomId; return; }
+  if (!room || room.getMyMembership() !== "join") { pendingAlertRoom = roomId; pendingAlertAnswer = answer; return; }
   pendingAlertRoom = null;
+  if (answer && room.getJoinedMemberCount() === 2) answerFromAlert(roomId);
   activeSection = "chats";
   activeRoomId = roomId;
   markRoomRead(roomId);
@@ -3526,11 +3719,19 @@ function openAlertRoom(roomId: string): void {
   void refreshRoomTrust(roomId);
 }
 navigator.serviceWorker?.addEventListener("message", (event) => {
-  const data = event.data as { type?: string; roomId?: unknown } | null;
-  if (data?.type === "open-room" && typeof data.roomId === "string") openAlertRoom(data.roomId);
+  const data = event.data as { type?: string; roomId?: unknown; answer?: unknown } | null;
+  if (typeof data?.roomId !== "string") return;
+  if (data.type === "open-room") openAlertRoom(data.roomId, data.answer === true);
+  else if (data.type === "decline-call" && ringingCall?.roomId === data.roomId) ringingCall.decline();
 });
-onNativeAlertOpened((alias) => void openAlertAlias(alias));
+onNativeAlertAction(({ action, room }) => {
+  if (action !== "decline") { void openAlertAlias(room, action === "answer"); return; }
+  const userId = currentSession?.userId;
+  const ringing = ringingCall;
+  if (userId && ringing) void roomForAlias(userId, [ringing.roomId], room).then((roomId) => { if (roomId) ringing.decline(); });
+});
 
+finishPendingWipes();
 const saved = loadSession();
 if (saved) {
   renderLogin();
@@ -3544,4 +3745,6 @@ if (saved) {
   });
 } else {
   renderLogin();
+  setStatus(sessionStorage.getItem(noteKey) || "");
+  sessionStorage.removeItem(noteKey);
 }

@@ -82,6 +82,10 @@ rc_login:
   failed_attempts:
     per_second: 1
     burst_count: 60
+# Each call needs several quick events; the default allows 10, then one every 5 seconds.
+rc_message:
+  per_second: 5
+  burst_count: 60
 # Most one account can upload, so nobody can fill the disk alone.
 media_upload_limits:
   - time_period: 1h

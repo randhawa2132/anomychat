@@ -1,0 +1,80 @@
+package org.anomychat.app;
+
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.lang.ref.WeakReference;
+
+/** Connects alerts to the web app: room names in, taps out. */
+@CapacitorPlugin(name = "Alerts")
+public class AlertsPlugin extends Plugin {
+    private static WeakReference<AlertsPlugin> current = new WeakReference<>(null);
+
+    @Override
+    public void load() {
+        current = new WeakReference<>(this);
+        handle(getActivity().getIntent());
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        handle(intent);
+    }
+
+    private void handle(Intent intent) {
+        String room = intent == null ? null : intent.getStringExtra("room");
+        if (room == null || !Alerts.key(getContext()).equals(intent.getStringExtra("key"))) return;
+        // Consumed, so reopening the app later does not repeat it.
+        intent.removeExtra("key");
+        send(Alerts.ANSWER.equals(intent.getAction()) ? "answer" : "open", room);
+    }
+
+    private void send(String action, String room) {
+        JSObject event = new JSObject();
+        event.put("action", action);
+        event.put("room", room);
+        notifyListeners("action", event, true);
+    }
+
+    /** Tells the caller too, but only while the app is still running in the background. */
+    static void decline(String room) {
+        AlertsPlugin plugin = current.get();
+        if (plugin != null) plugin.send("decline", room);
+    }
+
+    @PluginMethod
+    public void setRooms(PluginCall call) {
+        Alerts.prefs(getContext()).edit().putString("rooms", call.getObject("rooms", new JSObject()).toString()).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clear(PluginCall call) {
+        Alerts.clearAll(getContext());
+        Alerts.prefs(getContext()).edit().clear().apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopRinging(PluginCall call) {
+        Alerts.stopAllCalls(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void fullScreenAllowed(PluginCall call) {
+        call.resolve(new JSObject().put("allowed", Build.VERSION.SDK_INT < 34 || Alerts.manager(getContext()).canUseFullScreenIntent()));
+    }
+
+    @PluginMethod
+    public void openFullScreenSettings(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 34) getActivity().startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getContext().getPackageName())));
+        call.resolve();
+    }
+}

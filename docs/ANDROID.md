@@ -21,6 +21,14 @@ cd android
 
 On Windows use `gradlew.bat`. The debug APK appears at `android/app/build/outputs/apk/debug/app-debug.apk` for local tests only. A distributable release requires a privately held signing keystore. Set `ANOMYCHAT_KEYSTORE`, `ANOMYCHAT_KEYSTORE_PASSWORD`, `ANOMYCHAT_KEY_ALIAS`, and `ANOMYCHAT_KEY_PASSWORD` in your build environment, then run `./gradlew assembleRelease`. Verify the APK signature with Android `apksigner verify --verbose` and keep the keystore plus passwords in separate secure backups. Losing the key prevents updates to existing installations. Do not commit keystores, passwords, or `google-services.json`.
 
+## Calls and alerts on the phone
+
+An incoming call rings with the phone's ringtone until it is answered, declined or stops, and shows a full-screen call on a locked phone. Unlock the phone to answer. If calls only appear as a small banner, open **Settings → Allow full-screen calls** in the app. Alerts show the chat's name but never message text: the name is added on the phone and is not sent through Google. On Samsung and similar phones, set the app's battery use to **Unrestricted** so calls are not delayed.
+
+Declining while the app is fully closed silences your phone, but the caller keeps hearing it ring until they hang up.
+
+If the website is also signed in on the same phone, both will alert you. Sign the browser out in **Settings → View registered devices**.
+
 ## Enable Android background alerts
 
 1. In your Firebase project, register an Android app whose package ID matches `android/app/build.gradle` (`org.anomychat.app` by default). Place the downloaded `google-services.json` in `android/app/` before `npm run mobile:sync` and rebuilding the APK. This file is ignored by Git.

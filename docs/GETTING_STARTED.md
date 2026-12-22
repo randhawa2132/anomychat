@@ -76,6 +76,8 @@ First, in your router's settings, reserve a fixed local address for the server. 
 
 Do **not** forward 22, 5174, 5432 or 8008.
 
+> **Calls ring but have no sound or picture between different networks?** Port 3478 or 49160–49200 is closed, either in the router or in the server's firewall (see step 10).
+
 **Check for carrier-grade NAT.** Compare the internet (WAN) address in your router with the one from `curl -4 ifconfig.me`. If they differ, your provider shares one address between customers and incoming connections cannot reach you. Ask the provider for a public IPv4 address, or use a VPS.
 
 ## 5. Install Docker

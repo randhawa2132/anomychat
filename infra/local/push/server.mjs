@@ -63,12 +63,25 @@ async function body(request) {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
-async function userId(request) {
+async function session(request) {
   const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   if (!token) return null;
   const result = await fetch(`${synapseUrl}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
   if (!result.ok) return null;
-  return (await result.json()).user_id || null;
+  const { user_id: user, device_id: device } = await result.json();
+  return user ? { user, device } : null;
+}
+async function userId(request) {
+  return (await session(request))?.user || null;
+}
+// The Android and iPhone apps load from these addresses, not from this server.
+const appOrigins = ["https://localhost", "capacitor://localhost"];
+function allowApp(request, response) {
+  if (!appOrigins.includes(request.headers.origin)) return;
+  response.setHeader("Access-Control-Allow-Origin", request.headers.origin);
+  response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  response.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
+  response.setHeader("Vary", "Origin");
 }
 function equalSecret(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -93,6 +106,15 @@ function deadDevice(error) {
   return error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered";
 }
 const recentRings = new Map();
+// Until when chat alerts stay quiet for someone being called: call setup also arrives as events.
+const quietUntil = new Map();
+// Rooms ringing now, so only a real call can be reported missed or answered.
+const activeRings = new Map();
+const ringMs = 60000;
+function send(item, kind, roomId, video) {
+  if (item.kind === "fcm") return sendFcm(item.registrationToken, kind, roomAlias(item, roomId), video);
+  return webpush.sendNotification(item.subscription, JSON.stringify({ kind, video, roomId }), { TTL: kind === "missed" ? 3600 : 45, urgency: "high", timeout: 10000 });
+}
 const maxRingMembers = 6;
 function validRoomId(value) {
   return typeof value === "string" && /^![A-Za-z0-9._~:=-]{1,255}$/.test(value);
@@ -105,9 +127,21 @@ const recentTests = new Map();
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, "http://localhost").pathname;
+    if (path.startsWith("/_push/")) {
+      allowApp(request, response);
+      if (request.method === "OPTIONS") { response.writeHead(204); return response.end(); }
+    }
     if (request.method === "GET" && path === "/_push/v1/public-key") return json(response, 200, { publicKey: vapid.publicKey, gatewayUrl });
-    if (request.method === "POST" && path === "/_push/v1/native-subscriptions") {
+    if (request.method === "DELETE" && path.startsWith("/_push/v1/devices/")) {
       const owner = await userId(request);
+      if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
+      const device = decodeURIComponent(path.slice("/_push/v1/devices/".length));
+      for (const [key, item] of Object.entries(subscriptions)) if (item.owner === owner && item.device === device) delete subscriptions[key];
+      await save();
+      return json(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && path === "/_push/v1/native-subscriptions") {
+      const { user: owner, device } = await session(request) || {};
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       if (!sendFcm) return json(response, 503, { error: "Android alerts need a Firebase service account on this server" });
       if (!registrations(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
@@ -117,13 +151,13 @@ const server = createServer(async (request, response) => {
       for (const [key, item] of Object.entries(subscriptions)) if (item.kind === "fcm" && item.registrationToken === registrationToken && item.owner !== owner) delete subscriptions[key];
       const pushKey = existing?.[0] || randomBytes(32).toString("base64url");
       const token = existing?.[1].token || randomBytes(32).toString("base64url");
-      subscriptions[pushKey] = { owner, token, kind: "fcm", registrationToken };
+      subscriptions[pushKey] = { owner, device, token, kind: "fcm", registrationToken };
       trimSubscriptions(subscriptions, owner);
       await save();
       return json(response, 200, { pushKey, token, gatewayUrl });
     }
     if (path.startsWith("/_push/v1/subscriptions")) {
-      const owner = await userId(request);
+      const { user: owner, device } = await session(request) || {};
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       if (request.method === "POST" && path === "/_push/v1/subscriptions") {
         if (!registrations(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
@@ -136,7 +170,7 @@ const server = createServer(async (request, response) => {
         const pushKey = existing?.[0] || randomBytes(32).toString("base64url");
         const token = existing?.[1].token || randomBytes(32).toString("base64url");
         if (existing) delete subscriptions[pushKey];
-        subscriptions[pushKey] = { owner, token, subscription };
+        subscriptions[pushKey] = { owner, device, token, subscription };
         trimSubscriptions(subscriptions, owner);
         await save();
         return json(response, 200, { pushKey, token, gatewayUrl });
@@ -170,21 +204,33 @@ const server = createServer(async (request, response) => {
     if (request.method === "POST" && path === "/_push/v1/ring") {
       const caller = await userId(request);
       if (!caller) return json(response, 401, { error: "Sign in to call" });
-      const { roomId } = await body(request);
-      if (!validRoomId(roomId)) return json(response, 400, { error: "Invalid room" });
+      const { roomId, video, state } = await body(request);
+      if (!validRoomId(roomId) || ![undefined, "missed", "answered"].includes(state)) return json(response, 400, { error: "Invalid room" });
       // Synapse only lists members to someone who is in the room.
       const members = await joinedMembers(request, roomId);
       if (!members?.includes(caller)) return json(response, 403, { error: "Join the room to call" });
       if (members.length > maxRingMembers) return json(response, 400, { error: "This room is too large to call" });
       const now = Date.now();
+      for (const [key, until] of quietUntil) if (until < now) quietUntil.delete(key);
+      for (const [key, ring] of activeRings) if (ring.at < now - ringMs) activeRings.delete(key);
+      if (state) {
+        const ring = activeRings.get(roomId);
+        // The caller gives up, or someone who was called answers or declines.
+        if (!ring || (state === "missed") !== (ring.caller === caller)) return json(response, 200, { sent: 0 });
+        if (state === "missed") activeRings.delete(roomId);
+        const targets = Object.values(subscriptions).filter((item) => state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller);
+        for (const item of targets) quietUntil.set(`${item.owner} ${roomId}`, now + 8000);
+        const results = await Promise.allSettled(targets.map((item) => send(item, state, roomId)));
+        return json(response, 200, { sent: results.filter((result) => result.status === "fulfilled").length });
+      }
       for (const [key, timestamp] of recentRings) if (timestamp < now - 60000) recentRings.delete(key);
-      if (recentRings.has(`caller ${caller}`) && now - recentRings.get(`caller ${caller}`) < 10000) return json(response, 429, { error: "Wait a moment before calling again" });
+      if (recentRings.has(`caller ${caller}`) && now - recentRings.get(`caller ${caller}`) < 5000) return json(response, 429, { error: "Wait a moment before calling again" });
       recentRings.set(`caller ${caller}`, now);
+      activeRings.set(roomId, { caller, at: now });
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner));
       const results = await Promise.allSettled(targets.map(async (item) => {
-        if (item.kind === "fcm") await sendFcm(item.registrationToken, "call", roomAlias(item, roomId));
-        else await webpush.sendNotification(item.subscription, JSON.stringify({ kind: "call", title: "Incoming call", body: "Tap to open the app and answer.", roomId }), { TTL: 45, urgency: "high", timeout: 10000 });
-        recentRings.set(`${item.owner} ${roomId}`, now);
+        await send(item, "call", roomId, video === true);
+        quietUntil.set(`${item.owner} ${roomId}`, now + ringMs);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) console.warn("Call alerts not accepted by the push provider:", failed);
@@ -207,8 +253,7 @@ const server = createServer(async (request, response) => {
         const roomId = validRoomId(notification.room_id) ? notification.room_id : undefined;
         const duplicateKey = `${device.pushkey}:${notification.event_id}`;
         if (recentEvents.has(duplicateKey)) continue;
-        // Call setup events follow a ring at once; don't alert for each of them.
-        if (roomId && Date.now() - (recentRings.get(`${item.owner} ${roomId}`) || 0) < 8000) continue;
+        if (roomId && Date.now() < (quietUntil.get(`${item.owner} ${roomId}`) || 0)) continue;
         if (!alerts(device.pushkey)) continue;
         // Recorded first, so parallel copies of one request send one alert.
         recentEvents.set(duplicateKey, Date.now());

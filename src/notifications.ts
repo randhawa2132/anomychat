@@ -97,6 +97,11 @@ export async function refreshWebPush(client: MatrixClient, userId: string, appNa
   await enableWebPush(client, userId, appName, true);
 }
 
+/** Stops alerts to a device that was signed out from another one. */
+export async function forgetDeviceAlerts(client: MatrixClient, deviceId: string): Promise<void> {
+  await fetch(new URL(`/_push/v1/devices/${encodeURIComponent(deviceId)}`, client.getHomeserverUrl()), { method: "DELETE", headers: { Authorization: `Bearer ${client.getAccessToken()}` } }).catch(() => {});
+}
+
 /** Local-only cleanup for a session the server already revoked (its pusher is gone with it). */
 export async function unsubscribeLocalWebPush(userId: string): Promise<void> {
   localStorage.removeItem(keyName(userId));
@@ -126,13 +131,14 @@ export async function disableWebPush(client: MatrixClient, userId: string): Prom
   if (failure) throw failure;
 }
 
-/** Sends an "Incoming call" alert to the other people in the room. Best effort. */
-export async function ringRoom(client: MatrixClient, roomId: string): Promise<void> {
+type Ring = { video?: boolean; state?: "missed" | "answered" };
+/** Starts ringing the other people in the room, or stops it. Best effort. */
+export async function ringRoom(client: MatrixClient, roomId: string, ring: Ring = {}): Promise<void> {
   const accessToken = client.getAccessToken();
   if (!accessToken) return;
   await fetch(new URL("/_push/v1/ring", client.getHomeserverUrl()), {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ roomId }),
+    body: JSON.stringify({ roomId, ...ring }),
   }).catch(() => {});
 }
