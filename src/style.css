@@ -278,9 +278,18 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .call-dialog.small{position:fixed;inset:env(safe-area-inset-top) 0 auto;z-index:20;margin:0;width:100%;max-width:none;height:56px;border-radius:0;flex-direction:row;align-items:center;gap:10px;padding:0 10px 0 16px}
 .call-dialog.small+.call-dialog.small{top:calc(56px + env(safe-area-inset-top))}
 .call-dialog.small h2,.call-dialog.small .call-timer,.call-dialog.small .call-feedback{position:static;margin:0;padding:0;font-size:14px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.call-dialog.small h2{flex:1}.call-dialog.small .call-feedback{flex:0 1 auto}
-.call-dialog.small .call-media,.call-dialog.small .group-call-grid{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.call-dialog.small .call-media,.call-dialog.small .group-call-stage{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
 .call-dialog.small .call-shrink{display:none}.call-dialog.small .call-expand{display:block;position:absolute;inset:0;z-index:7;border:0;background:none}
-.call-dialog.small .call-controls{position:relative;z-index:8;flex:none;flex-wrap:nowrap;gap:8px;margin:0;padding:0;background:none}.call-dialog.small .call-controls>:not(.hangup-button){display:none}.call-dialog.small .hangup-button{display:grid;place-items:center;width:40px;height:40px;min-width:0;min-height:0;margin:0;padding:0;border-radius:50%;font-size:0}.call-dialog.small .hangup-button *{margin:0;font-size:0}.call-dialog.small .hangup-button svg{width:21px;height:21px}
+.call-dialog.small .call-controls{align-self:center;align-items:center;position:relative;z-index:8;flex:none;flex-wrap:nowrap;gap:8px;margin:0;padding:0;background:none}.call-dialog.small .call-controls>:not(.hangup-button){display:none}.call-dialog.small .hangup-button{display:grid;place-items:center;width:40px;height:40px;min-width:0;min-height:0;margin:0;padding:0;border-radius:50%;font-size:0;line-height:0;gap:0}.call-dialog.small .hangup-button *{margin:0;font-size:0}.call-dialog.small .hangup-button svg{width:21px;height:21px}
 .has-small-call .app-shell{height:calc(100dvh - 56px);margin-top:56px}
 .member-id{color:var(--muted);font-size:12px}.member-id code{font:600 12px ui-monospace,monospace;letter-spacing:.03em}
 .room-list:has(+.found-messages:not(:empty)){flex:none;max-height:45%}.found-messages:not(:empty){flex:1;min-height:0;overflow-y:auto}
+.mirrored{transform:scaleX(-1)}
+.group-call-stage{position:relative;flex:1;min-height:0;display:flex}.group-call-stage .group-call-grid{min-width:0}
+.call-flip{position:absolute;z-index:5;top:14px;right:14px;display:grid;place-items:center;width:46px;height:46px;min-width:0;min-height:0;padding:0;border-radius:50%;background:#1a1a1bcc;font-size:0}.call-flip *{margin:0;font-size:0}.call-flip svg{width:23px;height:23px}.call-flip[hidden]{display:none}
+@media (max-width:760px){.call-flip{top:calc(16px + env(safe-area-inset-top))}.video-call .call-flip,.group-call-dialog .call-flip{z-index:6}}
+.video-call .call-person-avatar{display:none}.video-call .no-picture .call-person-avatar{display:grid;position:absolute;inset:0;margin:auto}.video-call .no-picture .call-video{opacity:0}
+.call-local-video{transition:width .25s,height .25s,right .25s,bottom .25s}.call-dialog .calling .call-local-video{right:0;bottom:0;width:100%;height:100%;border:0;border-radius:0}.video-call .calling .call-person-avatar{display:none}
+@media (prefers-reduced-motion:reduce){.call-local-video{transition:none}}
+img.call-person-avatar{object-fit:cover}
+.call-local-video[hidden]{display:none}

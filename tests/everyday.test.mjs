@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { nextCamera, shownAsMirror } from "../src/camera.ts";
 import { joinLink, readJoinLink } from "../src/join-link.ts";
 import { memberId as appMemberId } from "../src/member-id.ts";
 import { memberId } from "../infra/local/member-id.mjs";
@@ -26,4 +27,15 @@ test("the app and the admin panel give an account the same ID", async () => {
     ids.add(id);
   }
   assert.equal(ids.size, 500);
+});
+
+test("only the front camera is shown as a mirror, and flipping finds the other side", () => {
+  assert.equal(shownAsMirror("user", ""), true);
+  assert.equal(shownAsMirror("environment", "camera2 1, facing front"), false);
+  assert.equal(shownAsMirror(undefined, "camera2 0, facing back"), false);
+  assert.equal(shownAsMirror(undefined, "HD Webcam"), true);
+  const phone = [{ deviceId: "f", label: "camera2 1, facing front" }, { deviceId: "g", label: "camera2 3, facing front" }, { deviceId: "b", label: "camera2 0, facing back" }, { deviceId: "w", label: "camera2 2, facing back" }];
+  assert.equal(nextCamera(phone, "f", true).deviceId, "b");
+  assert.equal(nextCamera(phone, "b", false).deviceId, "f");
+  assert.equal(nextCamera(phone.slice(0, 1), "f", true), undefined);
 });

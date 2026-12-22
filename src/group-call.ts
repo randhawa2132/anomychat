@@ -3,6 +3,7 @@
 import type { MatrixClient, Room } from "matrix-js-sdk";
 import "./call-crypto";
 import { callControl, updateCallControl } from "./icons.ts";
+import { flipButton, mirrorOwn, noPlaceholder, resetCamera } from "./camera.ts";
 import { canShrink, openCallWindow } from "./call-window.ts";
 import { speakerButton } from "./phone.ts";
 import { addCall, callConnected, callTime, openCalls, otherCall, removeCall, setHold, swapCalls, type LiveCall } from "./calls.ts";
@@ -106,8 +107,12 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   const speaker = callControl("Speaker on", "speaker-simple-high", "call-control", "Speaker");
   speakerButton(speaker, (on) => { updateCallControl(speaker, on ? "Speaker off" : "Speaker on", "speaker-simple-high", "Speaker"); speaker.classList.toggle("on", on); }, (error) => showError(error));
   controls.append(mic, speaker, ...(video ? [camera] : []), hold, swap, leave);
+  const flip = callControl("Flip camera", "camera-rotate", "call-control", "Flip");
+  const showFlip = flipButton(flip, () => client, () => call.localCallFeed?.stream, () => video && !held && !call.isLocalVideoMuted(), (error) => { if (error) showError(error); render(); });
+  const stage = el("div", "group-call-stage");
+  stage.append(grid, flip);
   const timer = el("p", "call-timer");
-  dialog.append(el("h2", "", title), feedback, timer, grid, controls);
+  dialog.append(el("h2", "", title), feedback, timer, stage, controls);
   canShrink(dialog);
   document.body.append(dialog);
   dialog.showModal();
@@ -155,6 +160,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
         video = el("video", "group-call-tile");
         video.autoplay = true;
         video.playsInline = true;
+        noPlaceholder(video);
         tiles.set(id, video);
         const tile = el("figure", "group-call-person");
         tile.append(video, el("figcaption", "", feed.isLocal() ? "You" : nameOf(feed.userId)));
@@ -163,10 +169,12 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
       video.muted = held || feed.isLocal();
       if (video.srcObject !== feed.stream) video.srcObject = feed.stream;
       video.classList.toggle("no-video", feed.isVideoMuted());
+      if (feed.isLocal()) mirrorOwn(video, feed.stream);
       void video.play().catch(() => {});
     }
     for (const [id, video] of tiles) if (!keep.has(id)) { video.srcObject = null; video.parentElement?.remove(); tiles.delete(id); }
     grid.dataset.count = String(tiles.size);
+    showFlip();
     const others = call.participants.size - 1;
     if (others > 0) metAnyone = true;
     const other = otherCall(view);
@@ -199,6 +207,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     dialog.close();
     dialog.remove();
     removeCall(view);
+    if (!openCalls().length) resetCamera(client);
     if (joinedAt !== null) status(`Call ended · ${callTime(Date.now() - joinedAt)}`);
     if (joinedAt !== null && !metAnyone) onLeftAlone();
   };

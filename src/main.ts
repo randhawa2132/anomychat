@@ -7,12 +7,14 @@ import { ClientEvent, Direction, EventStatus, HttpApiEvent, MatrixEventEvent, Pu
 import { decodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase";
 import { CryptoEvent, OnlySignedDevicesIsolationMode, VerificationPhase, VerificationRequestEvent, VerifierEvent, type ShowSasCallbacks, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api";
+import { CallFeedEvent } from "matrix-js-sdk/lib/webrtc/callFeed";
 import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
 import { callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
 import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
 import { syncFetch, syncNow } from "./wake";
+import { flipButton, mirrorOwn, noPlaceholder, resetCamera } from "./camera";
 import { canShrink, openCallWindow, smallCallShown } from "./call-window";
 import { joinLink, readJoinLink, type JoinLink } from "./join-link";
 import { memberId } from "./member-id";
@@ -1043,7 +1045,7 @@ async function connect(session: SavedSession): Promise<void> {
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
-    if (state === "PREPARED") { if (!readyForAlerts) { if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
+    if (state === "PREPARED") { if (!readyForAlerts) { void refreshRecoveryState(next); if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -1144,7 +1146,6 @@ async function connect(session: SavedSession): Promise<void> {
   void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
   void nameThisDevice(next, session.deviceId).catch(() => {});
   void offerUpdate();
-  void refreshRecoveryState(next);
 }
 
 let updateCheckedAt = 0;
@@ -2120,20 +2121,24 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   remote.controls = false;
   remote.className = video ? "call-video" : "call-audio";
   remote.ariaLabel = "Remote call media";
-  if (remote instanceof HTMLVideoElement) remote.playsInline = true;
+  if (remote instanceof HTMLVideoElement) { remote.playsInline = true; noPlaceholder(remote); }
   const local = element("video", "call-local-video");
   local.autoplay = true;
   local.muted = true;
   local.playsInline = true;
   local.ariaLabel = "Your camera preview";
+  noPlaceholder(local);
   const sharedScreen = element("video", "call-shared-screen");
+  noPlaceholder(sharedScreen);
   sharedScreen.autoplay = true;
   sharedScreen.playsInline = true;
   sharedScreen.muted = true;
   sharedScreen.hidden = true;
   sharedScreen.ariaLabel = "Shared screen";
   const media = element("div", "call-media");
-  if (!video) media.append(element("div", "call-person-avatar", person.replace(/^@/, "").slice(0, 1).toUpperCase()));
+  const face = pictureAvatar(callRoom && personId ? pictureEvent(callRoom, "profile", personId) : undefined, person.replace(/^@/, "").slice(0, 1).toUpperCase(), "");
+  face.className = "call-person-avatar";
+  media.append(face);
   media.append(remote);
   if (video) media.append(sharedScreen);
   if (video) media.append(local);
@@ -2177,27 +2182,10 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     finally { camera.disabled = view.held(); }
   });
   const flip = control("Flip camera", "camera-rotate", "call-control", "Flip");
-  flip.hidden = true;
-  flip.addEventListener("click", async () => {
-    const current = call.localUsermediaStream?.getVideoTracks()[0];
-    if (!current || !client || call.isLocalVideoMuted()) return;
-    flip.disabled = true;
-    try {
-      const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput" && device.deviceId);
-      const currentId = current.getSettings().deviceId;
-      const currentCamera = cameras.find((device) => device.deviceId === currentId);
-      const facing = current.getSettings().facingMode;
-      const front = facing === "user" || /front|selfie|user/i.test(currentCamera?.label || "");
-      const opposite = front ? /back|rear|environment/i : /front|selfie|user/i;
-      const next = cameras.find((device) => device.deviceId !== currentId && opposite.test(device.label))
-        || cameras.find((device) => device.deviceId !== currentId);
-      if (!next) throw new Error("No other camera is available.");
-      await client.getMediaHandler().setVideoInput(next.deviceId);
-      say("Camera switched");
-      local.srcObject = null;
-      refreshMedia();
-    } catch (error) { say(`Could not switch camera: ${errorMessage(error)}`); }
-    finally { flip.disabled = view.held(); }
+  const showFlip = flipButton(flip, () => callClient, () => call.localUsermediaStream, () => !view.held() && !call.isLocalVideoMuted() && call.state !== CallState.Ended, (error) => {
+    if (error) say(`Could not switch camera: ${errorMessage(error)}`);
+    local.srcObject = null;
+    refreshMedia();
   });
   const share = control("Share screen", "monitor-arrow-up", "call-control", "Share");
   share.addEventListener("click", async () => {
@@ -2268,6 +2256,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     if (ringingCall?.call === call) ringingCall = null;
     if (dialog.open) dialog.close();
     removeCall(view);
+    if (!openCalls().length) resetCamera(callClient);
   };
   const hold = control("Hold call", "pause-fill", "call-control", "Hold");
   hold.addEventListener("click", () => { hold.disabled = true; void setHold(view, !view.held()).catch((error) => say(`Hold failed: ${errorMessage(error)}`)).finally(() => { hold.disabled = false; }); });
@@ -2315,24 +2304,36 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   speakerButton(speaker, (on) => { updateControl(speaker, on ? "Speaker off" : "Speaker on", "speaker-simple-high", "Speaker"); speaker.classList.toggle("on", on); }, (error) => say(errorMessage(error)));
   controls.append(play, mic, speaker, hold, swap);
   if (video) {
-    controls.append(camera, flip);
+    controls.append(camera);
+    media.append(flip);
     if (typeof navigator.mediaDevices?.getDisplayMedia === "function") controls.append(share);
   }
   controls.append(end);
   dialog.append(feedback, timer, ringButton, media, controls);
   const shrink = canShrink(dialog);
+  let remoteFeed: typeof call.remoteUsermediaFeed;
+  /** Until they answer, your own camera fills the window. Without their picture, their profile picture is shown. */
+  const showPictures = () => {
+    if (!(remote instanceof HTMLVideoElement)) return;
+    media.classList.toggle("calling", connectedAt === null && Boolean(call.localUsermediaStream?.getVideoTracks().length) && !call.isLocalVideoMuted());
+    local.hidden = !call.localUsermediaStream?.getVideoTracks().length;
+    media.classList.toggle("no-picture", !remote.videoWidth || remoteFeed?.isVideoMuted() !== false);
+  };
+  remote.addEventListener("resize", showPictures);
+  remote.addEventListener("playing", showPictures);
   const refreshMedia = () => {
+    if (remoteFeed !== call.remoteUsermediaFeed) {
+      remoteFeed = call.remoteUsermediaFeed;
+      remoteFeed?.on(CallFeedEvent.MuteStateChanged, showPictures);
+    }
+    showPictures();
     const remoteStream = call.remoteUsermediaStream;
     if (remote.srcObject !== remoteStream) remote.srcObject = remoteStream || null;
     if (video && local.srcObject !== call.localUsermediaStream) {
       local.srcObject = call.localUsermediaStream || null;
       if (local.srcObject) void local.play().catch(() => {});
     }
-    if (video && navigator.mediaDevices?.enumerateDevices && call.localUsermediaStream?.getVideoTracks().length) {
-      void navigator.mediaDevices.enumerateDevices().then((devices) => {
-        flip.hidden = call.isLocalVideoMuted() || devices.filter((device) => device.kind === "videoinput" && device.deviceId).length < 2;
-      }).catch(() => { flip.hidden = true; });
-    }
+    if (video) { mirrorOwn(local, call.localUsermediaStream); showFlip(); }
     if (video) {
       const screenStream = call.remoteScreensharingStream;
       sharedScreen.hidden = !screenStream;
@@ -2348,7 +2349,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; if (ringingCall?.call === call) ringingCall = null; }
     if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
     if (state === CallState.Ended) { ended(); return; }
-    if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); callConnected(); keepQuiet(); }
+    if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); showPictures(); callConnected(); keepQuiet(); }
     else if (state === CallState.Connecting && connectedAt === null) feedback.textContent = "Connecting…";
     callsChanged();
     refreshMedia();
