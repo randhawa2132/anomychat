@@ -40,9 +40,13 @@ public class FilesPlugin extends Plugin {
         try {
             close();
             output = getContext().getContentResolver().openOutputStream(picked);
+            if (output == null) throw new IOException();
             file = picked;
-            call.resolve(new JSObject().put("created", output != null));
-        } catch (IOException | SecurityException error) { call.reject("Could not save the file."); }
+            call.resolve(new JSObject().put("created", true));
+        } catch (IOException | SecurityException error) {
+            try { DocumentsContract.deleteDocument(getContext().getContentResolver(), picked); } catch (IOException | RuntimeException ignored) { }
+            call.reject("Could not save the file.");
+        }
     }
 
     @PluginMethod

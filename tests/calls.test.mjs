@@ -71,3 +71,11 @@ test("a second phone call while resuming does not strand the other held call", a
   removeCall(a); await settle(); assert.equal(b.held(), false);
   clear();
 });
+
+test("a held call cannot be resumed by hand during a phone call", async () => {
+  const a = fake("a");
+  addCall(a); await phoneCallChanged(true);
+  await assert.rejects(setHold(a, false)); assert.equal(a.held(), true);
+  await phoneCallChanged(false); assert.equal(a.held(), false);
+  clear();
+});

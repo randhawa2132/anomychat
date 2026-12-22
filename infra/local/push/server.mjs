@@ -240,6 +240,8 @@ const server = createServer(async (request, response) => {
       for (const [key, ring] of activeRings) if (ring.at < now - ringMs - 30000) activeRings.delete(key);
       if (state === "busy" || state === "over") {
         // Call signals also arrive as events, so a two-person chat stays quiet during its call.
+        const ring = activeRings.get(roomId);
+        if (ring) ring.over = true;
         if (members.length === 2) for (const member of members) quietUntil.set(`${member} ${roomId}`, now + (state === "busy" ? 90000 : 8000));
         return json(response, 200, { sent: 0 });
       }
@@ -247,7 +249,7 @@ const server = createServer(async (request, response) => {
         const ring = activeRings.get(roomId);
         // The caller gives up, or someone who was called answers or declines.
         if (!ring || (state === "missed") !== (ring.caller === caller) || (state === "missed" && ringId && ring.id && ringId !== ring.id)) return json(response, 200, { sent: 0 });
-        if (state === "missed") { members.push(...ring.invited); activeRings.delete(roomId); }
+        if (state === "missed") { members.push(...ring.invited); ring.over = true; activeRings.delete(roomId); }
         const targets = Object.values(subscriptions).filter((item) => !covered(item) && (state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller));
         for (const item of targets) quietUntil.set(`${item.owner} ${roomId}`, now + 8000);
         const results = await Promise.allSettled(targets.map((item) => send(item, state, roomId, false, state === "missed" ? caller : undefined)));
@@ -257,14 +259,13 @@ const server = createServer(async (request, response) => {
       const ringKey = `caller ${caller} ${roomId}`;
       if (now - (recentRings.get(ringKey) || 0) < 2000 || !callerRings(caller)) return json(response, 429, { error: "Wait a moment before calling again" });
       recentRings.set(ringKey, now);
-      activeRings.set(roomId, { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "" });
+      const ring = { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "", over: false };
+      activeRings.set(roomId, ring);
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item));
       const results = await Promise.allSettled(targets.map(async (item) => {
-        const key = `${item.owner} ${roomId}`;
-        const before = quietUntil.get(key);
         await send(item, "call", roomId, video === true, caller);
         // The call may have ended while this was being sent.
-        if (quietUntil.get(key) === before) quietUntil.set(key, now + ringMs + 10000);
+        if (!ring.over) quietUntil.set(`${item.owner} ${roomId}`, now + ringMs + 10000);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) console.warn("Call alerts not accepted by the push provider:", failed);

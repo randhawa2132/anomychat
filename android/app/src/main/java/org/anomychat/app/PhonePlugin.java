@@ -2,6 +2,7 @@ package org.anomychat.app;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioDeviceInfo;
@@ -40,7 +41,11 @@ public class PhonePlugin extends Plugin {
         Intent prompt = prompt(getContext());
         if (prompt == null) { call.reject("Set a screen lock in the phone's settings first."); return; }
         MainActivity.asking = true;
-        startActivityForResult(call, prompt, "lockConfirmed");
+        try { startActivityForResult(call, prompt, "lockConfirmed"); }
+        catch (ActivityNotFoundException error) {
+            MainActivity.asking = false;
+            call.reject("This phone could not show its unlock screen.");
+        }
     }
 
     @ActivityCallback

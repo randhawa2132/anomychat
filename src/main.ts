@@ -2571,6 +2571,17 @@ async function confirmSignOut(): Promise<void> {
   await signOut();
 }
 
+/** Ends calls and recording, so no microphone or camera stays on. */
+function endLiveMedia(): void {
+  leaveGroupCall();
+  for (const call of [...openCalls()]) call.end();
+  closeGroupRing();
+  if (activeVoiceRecorder?.state === "recording") activeVoiceRecorder.stop();
+  activeVoiceStream?.getTracks().forEach((track) => track.stop());
+  activeVoiceRecorder = null;
+  activeVoiceStream = null;
+}
+
 async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
   stopRingtone();
   leaveGroupCall();
@@ -2586,12 +2597,7 @@ async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
     catch { /* A failed removal can be retried from Android settings. */ }
   }
   await clearNativeAlerts(options.revoked ? owner : undefined).catch(() => {});
-  for (const call of [...openCalls()]) call.end();
-  closeGroupRing();
-  if (activeVoiceRecorder?.state === "recording") activeVoiceRecorder.stop();
-  activeVoiceStream?.getTracks().forEach((track) => track.stop());
-  activeVoiceRecorder = null;
-  activeVoiceStream = null;
+  endLiveMedia();
   client = null;
   currentSession = null;
   temporaryRecoveryKey = null;
@@ -2701,11 +2707,11 @@ function lastMessage(room: Room): { text: string; at: number } | null {
     const event = events[index];
     if (event.getType() !== "m.room.message" || !readable(event)) continue;
     const relation = event.getRelation();
-    if (relation?.rel_type === "m.replace" && relation.event_id) { if (event.status !== EventStatus.NOT_SENT && !edited.has(relation.event_id)) edited.set(relation.event_id, event); continue; }
+    if (relation?.rel_type === "m.replace" && relation.event_id) { if (event.status !== EventStatus.NOT_SENT && !edited.has(`${relation.event_id} ${event.getSender()}`)) edited.set(`${relation.event_id} ${event.getSender()}`, event); continue; }
     if (!isChatMessage(room, event)) continue;
-    const edit = edited.get(event.getId() || "");
+    const edit = edited.get(`${event.getId()} ${event.getSender()}`);
     const original = event.getOriginalContent();
-    const content = edit?.getSender() === event.getSender() ? edit?.getOriginalContent()["m.new_content"] ?? original : original;
+    const content = edit?.getOriginalContent()["m.new_content"] ?? original;
     const text = flag(original, "view_once") === true ? "View once" : original.msgtype === "m.image" ? "Photo" : original.msgtype === "m.audio" ? "Voice message" : original.msgtype === "m.file" ? String(original.filename ?? original.body ?? "File") : String(content.body ?? "");
     const own = event.getSender() === currentSession?.userId;
     const who = own ? "You: " : room.getJoinedMemberCount() > 2 ? `${senderName(room, event.getSender())}: ` : "";
@@ -4525,7 +4531,7 @@ async function saveMedia(eventId: string, media: EncryptedMedia, mime: unknown, 
     setStatus(`Saving ${name}…`);
     if (!await saveFile(typed, name)) { setStatus("Not saved"); return false; }
     setStatus("File saved");
-    if (savesWithApp && await confirmAction("File saved", name, "Open file")) await openSavedFile();
+    if (savesWithApp && await confirmAction("File saved", name, "Open file")) await openSavedFile().catch((error) => setStatus(errorMessage(error)));
     return true;
   } catch (error) { setStatus(`Could not save: ${errorMessage(error)}`); return false; }
 }
@@ -4719,9 +4725,10 @@ window.addEventListener("pagehide", () => leaveGroupCall());
 
 /** This sign-in is running in another tab. */
 function showOtherTab(): void {
+  endLiveMedia();
   client?.stopClient();
   client = null;
-  for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
+  for (const dialog of document.querySelectorAll("dialog")) { dialog.close(); dialog.remove(); }
   stopRingtone();
   const page = element("main", "login-page");
   const card = element("div", "login-card");

@@ -21,6 +21,8 @@ function toBase64(blob: Blob): Promise<string> {
 
 export const savesWithApp = Capacitor.getPlatform() === "android";
 
+let saving = false;
+
 /** Saves where the user chooses. False when they cancel. */
 export async function saveFile(blob: Blob, name: string): Promise<boolean> {
   if (!savesWithApp) {
@@ -31,6 +33,13 @@ export async function saveFile(blob: Blob, name: string): Promise<boolean> {
     setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     return true;
   }
+  // The app writes one file at a time.
+  if (saving) throw new Error("Another file is still being saved.");
+  saving = true;
+  try { return await saveOnAndroid(blob, name); } finally { saving = false; }
+}
+
+async function saveOnAndroid(blob: Blob, name: string): Promise<boolean> {
   if (!(await Files.create({ name, mime: blob.type || "application/octet-stream" })).created) return false;
   try {
     for (let at = 0; at < blob.size; at += chunkBytes) await Files.write({ data: await toBase64(blob.slice(at, at + chunkBytes)) });

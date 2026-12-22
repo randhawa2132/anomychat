@@ -56,11 +56,16 @@ export async function holdForCall(call: LiveCall): Promise<void> {
   // Marked first, so the call still resumes if the other one ends meanwhile.
   pausedForCall.add(call);
   try { await call.hold(true); } catch (error) { pausedForCall.delete(call); throw error; }
-  if (!otherCall(call) && pausedForCall.has(call)) await setHold(call, false);
+  if (!otherCall(call) && pausedForCall.has(call)) {
+    if (phoneBusy) { pausedForCall.delete(call); pausedByPhone.add(call); }
+    else await setHold(call, false);
+  }
   callsChanged();
 }
 
 export async function setHold(call: LiveCall, on: boolean): Promise<void> {
+  // Resuming now would let the call hear the phone call.
+  if (!on && phoneBusy) throw new Error("finish the phone call first");
   if (!on) for (const other of [...calls]) if (other !== call && other.since() !== null) await holdForCall(other);
   pausedForCall.delete(call);
   pausedByPhone.delete(call);

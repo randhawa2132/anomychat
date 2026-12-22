@@ -225,7 +225,6 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     return true;
   } catch (error) {
     feedback.textContent = `Could not join: ${error instanceof Error ? error.message : String(error)}`;
-    if (current === call) current = null;
     removeCall(view);
     return false;
   }
