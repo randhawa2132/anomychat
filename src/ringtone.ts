@@ -48,15 +48,18 @@ function ring(): void {
   pulse(now + 0.48);
 }
 
+let request = 0;
 /** Quiet is the soft beep for a second call during a call. */
 export async function startRingtone(quiet = false): Promise<boolean> {
   if (!ringtoneEnabled() || typeof AudioContext === "undefined") return false;
   primeRingtone();
   if (!audio) return false;
+  const mine = ++request;
   if (audio.state !== "running") {
     await Promise.race([audio.resume().catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 350))]);
   }
-  if (audio.state !== "running") return false;
+  // Stopped, or started again, while waiting.
+  if (mine !== request || audio.state !== "running") return false;
   stopRingtone();
   const play = quiet ? () => { if (audio?.state === "running") pulse(audio.currentTime + 0.01, true); } : ring;
   play();
@@ -65,6 +68,7 @@ export async function startRingtone(quiet = false): Promise<boolean> {
 }
 
 export function stopRingtone(): void {
+  request += 1;
   if (timer !== null) clearInterval(timer);
   timer = null;
   if (!audio) return;

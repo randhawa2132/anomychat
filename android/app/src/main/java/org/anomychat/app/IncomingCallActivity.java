@@ -12,7 +12,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
@@ -22,11 +22,51 @@ public class IncomingCallActivity extends Activity {
     private static WeakReference<IncomingCallActivity> current = new WeakReference<>(null);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String room;
+    private boolean shown;
+    private boolean closing;
+    private static long leftUntil;
+
+    static boolean isShown() {
+        IncomingCallActivity screen = current.get();
+        return screen != null && screen.shown;
+    }
+
+    static void leave(long until) {
+        leftUntil = until;
+    }
+
+    /** Whether someone went back from this call's screen, so it does not return at once. */
+    static boolean wasLeft(long until) {
+        return leftUntil == until;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        shown = true;
+    }
+
+    @Override
+    protected void onStop() {
+        shown = false;
+        super.onStop();
+    }
+
+    @Override
+    protected void onPause() {
+        if (isFinishing() && !closing) leftUntil = getIntent().getLongExtra("until", 0);
+        super.onPause();
+    }
+
+    private void close() {
+        closing = true;
+        finish();
+    }
 
     /** Closes the screen for this room, or any room when null. */
     static void close(String room) {
         IncomingCallActivity shown = current.get();
-        if (shown != null && (room == null || room.equals(shown.room))) shown.runOnUiThread(shown::finish);
+        if (shown != null && (room == null || room.equals(shown.room))) shown.runOnUiThread(shown::close);
     }
 
     @Override
@@ -54,9 +94,9 @@ public class IncomingCallActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         room = getIntent().getStringExtra("room");
         long left = getIntent().getLongExtra("until", 0) - System.currentTimeMillis();
-        if (room == null || left <= 0) { finish(); return; }
+        if (room == null || left <= 0) { close(); return; }
         current = new WeakReference<>(this);
-        handler.postDelayed(this::finish, left);
+        handler.postDelayed(this::close, left);
         setContentView(layout(Alerts.callNames(this, room, getIntent().getStringExtra("caller")), getIntent().getBooleanExtra("video", false)));
     }
 
@@ -77,9 +117,8 @@ public class IncomingCallActivity extends Activity {
         if (!names[1].isEmpty()) page.addView(text(names[1], 15));
         page.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
         LinearLayout buttons = new LinearLayout(this);
-        buttons.addView(button("Decline", Color.rgb(213, 66, 80), this::decline), new LinearLayout.LayoutParams(0, dp(64), 1));
-        buttons.addView(new View(this), new LinearLayout.LayoutParams(dp(24), 1));
-        buttons.addView(button("Answer", Color.rgb(31, 157, 85), this::answer), new LinearLayout.LayoutParams(0, dp(64), 1));
+        buttons.addView(button("Decline", R.drawable.ic_phone_disconnect, Color.rgb(213, 66, 80), this::decline), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        buttons.addView(button("Answer", R.drawable.ic_phone, Color.rgb(31, 157, 85), this::answer), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         page.addView(buttons, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return page;
     }
@@ -87,11 +126,12 @@ public class IncomingCallActivity extends Activity {
     private void decline() {
         Alerts.stopCall(this, room);
         AlertsPlugin.decline(room);
-        finish();
+        close();
     }
 
     /** The phone must be unlocked first, because answering opens the chat app. */
     private void answer() {
+        leave(getIntent().getLongExtra("until", 0));
         Alerts.manager(this).cancel("call:" + room, 1);
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !keyguard.isKeyguardLocked()) { openApp(); return; }
@@ -104,7 +144,7 @@ public class IncomingCallActivity extends Activity {
 
     private void openApp() {
         startActivity(Alerts.appIntent(this, Alerts.ANSWER, room));
-        finish();
+        close();
     }
 
     @Override
@@ -134,14 +174,20 @@ public class IncomingCallActivity extends Activity {
         return shape;
     }
 
-    private Button button(String label, int color, Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setTextSize(18);
-        button.setAllCaps(false);
-        button.setTextColor(Color.WHITE);
+    /** A round button with its label underneath. */
+    private View button(String label, int icon, int color, Runnable action) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(icon);
+        button.setContentDescription(label);
         button.setBackground(circle(color));
         button.setOnClickListener((view) -> action.run());
-        return button;
+        column.addView(button, new LinearLayout.LayoutParams(dp(76), dp(76)));
+        TextView caption = text(label, 15);
+        caption.setPadding(0, dp(10), 0, 0);
+        column.addView(caption);
+        return column;
     }
 }

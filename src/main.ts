@@ -11,6 +11,8 @@ import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/ca
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
 import { callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
+import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
+import { syncFetch, syncNow } from "./wake";
 import { addMessageGestures, openMessageMenu, type MenuItem } from "./message-menu";
 import { askLater, checkForUpdate, installUpdate, shouldAsk, updatesAvailable } from "./updates";
 import { addCall, callConnected, callsChanged, callTime, canTakeAnotherCall, holdForCall, maxOpenCalls, onCallsChanged, openCalls, otherCall, phoneCallChanged, removeCall, setHold, swapCalls, type LiveCall } from "./calls";
@@ -690,59 +692,6 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function videoCameraIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("stroke-linejoin", "round");
-  const camera = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  camera.setAttribute("d", "M3 7.5A2.5 2.5 0 0 1 5.5 5h9A2.5 2.5 0 0 1 17 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 16.5v-9Zm14 2.5 4-3v10l-4-3");
-  icon.append(camera);
-  return icon;
-}
-
-function roomsIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linejoin", "round");
-  const bubble = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  bubble.setAttribute("d", "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z");
-  icon.append(bubble);
-  for (const x of [8, 12, 16]) {
-    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-    dot.setAttribute("cx", String(x));
-    dot.setAttribute("cy", "12");
-    dot.setAttribute("r", "0.8");
-    dot.setAttribute("fill", "currentColor");
-    dot.setAttribute("stroke", "none");
-    icon.append(dot);
-  }
-  return icon;
-}
-
-function alertsIcon(): SVGSVGElement {
-  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  icon.setAttribute("viewBox", "0 0 24 24");
-  icon.setAttribute("aria-hidden", "true");
-  icon.setAttribute("fill", "none");
-  icon.setAttribute("stroke", "currentColor");
-  icon.setAttribute("stroke-width", "1.8");
-  icon.setAttribute("stroke-linecap", "round");
-  icon.setAttribute("stroke-linejoin", "round");
-  const bell = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  bell.setAttribute("d", "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4");
-  icon.append(bell);
-  return icon;
-}
-
 let statusAt = 0;
 function setStatus(message: string): void {
   statusText = message;
@@ -934,6 +883,7 @@ async function connect(session: SavedSession): Promise<void> {
     accessToken: session.accessToken,
     userId: session.userId,
     deviceId: session.deviceId,
+    fetchFn: syncFetch,
     cryptoCallbacks: {
       cacheSecretStorageKey: (id, _info, key) => { temporaryRecoveryKey = { id, key }; },
       getSecretStorageKey: async ({ keys }) => {
@@ -965,7 +915,7 @@ async function connect(session: SavedSession): Promise<void> {
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
-    if (state === "PREPARED") { readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
+    if (state === "PREPARED") { if (!readyForAlerts) { showWaitingCalls(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -1043,8 +993,15 @@ async function connect(session: SavedSession): Promise<void> {
   next.on(CallEventHandlerEvent.Incoming, (call) => {
     // The group call answers its own connections.
     if (client !== next || call.groupCallId) return;
-    if (!canTakeAnotherCall() || groupRing || !next.getRoom(call.roomId)?.hasEncryptionStateEvent()) { call.reject(); return; }
+    if (!canTakeAnotherCall() || groupRing || !next.getRoom(call.roomId)?.hasEncryptionStateEvent()) {
+      call.reject();
+      if (!ringingCall) stopNativeRinging();
+      void ringRoom(next, call.roomId, { state: "answered" });
+      return;
+    }
     showCall(call, true);
+    const declined = declinedAlert;
+    if (declined && Date.now() - declined.at < 60_000) void roomForAlias(session.userId, [call.roomId], declined.alias).then((roomId) => { if (roomId && ringingCall?.call === call) ringingCall.decline(); });
     if (document.hidden && !webPushEnabled(session.userId) && localStorage.getItem(notificationsKey) === "on" && "Notification" in window && Notification.permission === "granted") {
       new Notification(brandName, { body: "Incoming call — open the app to answer", tag: call.roomId });
     }
@@ -1140,6 +1097,26 @@ function guardCallEvents(target: MatrixClient): void {
   };
 }
 
+/** After a crash this device can still be listed in a call, which would stop new calls there from ringing. */
+function leaveOldGroupCalls(target: MatrixClient): void {
+  if (client !== target || inGroupCall()) return;
+  for (const room of target.getRooms()) {
+    const call = target.getGroupCallForRoom(room.roomId);
+    if (call && groupCallPeople(target, room.roomId).includes(target.getUserId()!)) void call.cleanMemberState().catch(() => {});
+  }
+}
+
+/** The library ignores calls that were already ringing when the app started, so hand them over here. */
+function showWaitingCalls(target: MatrixClient): void {
+  const handler = target.callEventHandler as unknown as { evaluateEventBuffer(events: MatrixEvent[]): Promise<void>; eventBufferPromiseChain?: Promise<void> } | undefined;
+  if (!handler) return;
+  const recent = target.getRooms().filter((room) => room.getMyMembership() === "join" && room.getJoinedMemberCount() === 2)
+    .flatMap((room) => room.getLiveTimeline().getEvents().filter((event) => event.isEncrypted() && event.getLocalAge() < 60_000));
+  if (!recent.length) return;
+  // Later call events wait for these, so a hang-up is never handled before its call.
+  handler.eventBufferPromiseChain = (handler.eventBufferPromiseChain ?? Promise.resolve()).then(() => handler.evaluateEventBuffer(recent)).catch(() => {});
+}
+
 async function refreshRecoveryState(target: MatrixClient): Promise<void> {
   try {
     const crypto = target.getCrypto();
@@ -1168,7 +1145,8 @@ function recoveryDialog(title: string, closeable = true): HTMLDialogElement {
   const heading = element("h2", "", title);
   if (closeable) {
     const header = element("div", "dialog-heading");
-    const close = element("button", "dialog-close", "×");
+    const close = element("button", "dialog-close");
+    close.append(icon("x"));
     close.type = "button";
     close.ariaLabel = `Close ${title}`;
     close.addEventListener("click", () => dialog.close());
@@ -1393,8 +1371,8 @@ function senderName(room: Room | null | undefined, userId: string | undefined): 
 }
 
 function trustLabel(verified: boolean, own: boolean): string {
-  if (verified) return "✓ Verified";
-  return own ? "⚠ Unverified — verify it or sign it out" : "⚠ Unverified";
+  if (verified) return "Verified";
+  return own ? "Unverified — verify it or sign it out" : "Unverified";
 }
 
 let trustRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1577,9 +1555,9 @@ async function showDevices(): Promise<void> {
       const label = element("span", "", `${device.display_name || "Unnamed device"} · ${device.device_id}${own ? " (this device)" : ""}`);
       const lastSeen = Number(device.last_seen_ts);
       if (lastSeen > 0) label.append(element("small", "", `Last active ${new Date(lastSeen).toLocaleString()}`));
-      if (trust?.isVerified()) label.append(element("small", "trust-verified", "✓ Verified"));
+      if (trust?.isVerified()) label.append(withIcon(element("small", "trust-verified", "Verified"), "seal-check"));
       else if (!keys?.has(device.device_id)) label.append(element("small", "muted", "No encryption keys: cannot read messages"));
-      else label.append(element("small", "trust-unverified", trust?.signedByOwner ? "⚠ Not verified by this device" : "⚠ Not verified: cannot read new messages"));
+      else label.append(withIcon(element("small", "trust-unverified", trust?.signedByOwner ? "Not verified by this device" : "Not verified: cannot read new messages"), "warning"));
       item.append(label);
       const actions = element("div", "device-actions");
       if (!own && signingReady && keys?.has(device.device_id) && !trust?.isVerified()) {
@@ -1694,7 +1672,7 @@ function roomDetails(roomId: string): void {
     const memberLabel = element("span", "", member.userId);
     if (member.membership === "invite") memberLabel.append(element("small", "muted", "Invited"));
     if (room.hasEncryptionStateEvent() && unverified.includes(member.userId)) {
-      memberLabel.append(element("small", "trust-unverified", trustLabel(false, member.userId === session.userId)));
+      memberLabel.append(withIcon(element("small", "trust-unverified", trustLabel(false, member.userId === session.userId)), "warning"));
     }
     heading.append(memberLabel);
     if (canKick && member.userId !== session.userId && self.powerLevel > member.powerLevel) {
@@ -1733,7 +1711,7 @@ function roomDetails(roomId: string): void {
         if (!trust?.signedByOwner) { locked++; continue; }
         const verified = trust.isVerified();
         const row = element("div", "room-device-row");
-        row.append(element("small", verified ? "trust-verified" : "trust-unverified", `${device.displayName || deviceId} · ${verified ? "Verified" : "Unverified"}`));
+        row.append(withIcon(element("small", verified ? "trust-verified" : "trust-unverified", `${device.displayName || deviceId} · ${verified ? "Verified" : "Unverified"}`), verified ? "seal-check" : "warning"));
         if (!verified) {
           const verify = element("button", "text-button", "Verify device");
           verify.type = "button";
@@ -1835,6 +1813,15 @@ function showMessageInfo(room: Room, event: MatrixEvent): void {
   dialog.append(element("p", "muted", "Delivery to an individual device cannot be confirmed by this room. A read receipt appears when a member sends one."));
 }
 
+const microphoneBlocked = "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+
+/** While hidden, the phone's own alert rings. Once the app shows the call, it takes over. */
+function ringsHere(): boolean {
+  if (document.hidden) return !nativePushEnabled(currentSession?.userId || "");
+  stopNativeRinging();
+  return true;
+}
+
 function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: boolean): void {
   const video = requestedVideo ?? call.type === "video";
   const dialog = recoveryDialog(`${incoming ? "Incoming" : "Starting"} ${video ? "video" : "voice"} call`, false);
@@ -1860,7 +1847,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   const waiting = openCalls().length > 0;
   // In the background the phone's own call alert rings instead.
   const ring = () => {
-    if (!incoming || !ringtoneEnabled() || call.state !== CallState.Ringing || (document.hidden && nativePushEnabled(currentSession?.userId || ""))) return;
+    if (!incoming || call.state !== CallState.Ringing || !ringsHere() || !ringtoneEnabled()) return;
     void startRingtone(waiting).then((started) => {
       if (call.state !== CallState.Ringing) { stopRingtone(); return; }
       ringButton.hidden = started;
@@ -1891,50 +1878,11 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   if (video) media.append(sharedScreen);
   if (video) media.append(local);
   const controls = element("div", "call-controls");
-  const callIcon = (name: string) => {
-    const paths: Record<string, string> = {
-      mic: "M12 18a4 4 0 0 0 4-4V7a4 4 0 0 0-8 0v7a4 4 0 0 0 4 4Zm-7-5a7 7 0 0 0 14 0M12 20v3m-4 0h8",
-      muted: "M3 3l18 18M9 9v5a4 4 0 0 0 7 2.6M8 5.2A4 4 0 0 1 16 7v5M5 13a7 7 0 0 0 12 4.9M19 13a7 7 0 0 1-.5 2.6M12 20v3m-4 0h8",
-      camera: "M3 6h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm15 4 5-3v10l-5-3",
-      flip: "M20 7a8 8 0 0 0-14-2L4 7m0-4v4h4M4 17a8 8 0 0 0 14 2l2-2m0 4v-4h-4",
-      screen: "M3 4h18v13H3zM8 21h8m-4-4v4",
-      hold: "M8 5v14M16 5v14",
-      resume: "M8 5l11 7-11 7z",
-      swap: "M7 4v15m-4-4 4 4 4-4M17 20V5m-4 4 4-4 4 4",
-      phone: "M4 15c4-4 12-4 16 0l-2 4-4-2v-2h-4v2l-4 2z",
-    };
-    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    icon.setAttribute("viewBox", "0 0 24 24");
-    icon.setAttribute("width", "24");
-    icon.setAttribute("height", "24");
-    icon.setAttribute("fill", "none");
-    icon.setAttribute("stroke", "currentColor");
-    icon.setAttribute("stroke-width", "2");
-    icon.setAttribute("stroke-linecap", "round");
-    icon.setAttribute("stroke-linejoin", "round");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", paths[name]);
-    icon.append(path);
-    return icon;
-  };
-  const control = (label: string, icon: string, className = "call-control", shortLabel = label) => {
-    const button = element("button", className);
-    button.type = "button";
-    button.ariaLabel = label;
-    button.title = label;
-    const iconHolder = element("span", "call-control-icon");
-    iconHolder.append(callIcon(icon));
-    button.append(iconHolder, element("span", "call-control-label", shortLabel));
-    return button;
-  };
-  const updateControl = (button: HTMLButtonElement, label: string, icon: string, shortLabel = label) => {
-    button.ariaLabel = label;
-    button.title = label;
-    button.querySelector(".call-control-icon")!.replaceChildren(callIcon(icon));
-    button.querySelector(".call-control-label")!.textContent = shortLabel;
-  };
-  const play = element("button", "call-control", "▶ Play media");
+  const control = callControl;
+  const updateControl = updateCallControl;
+  const play = element("button", "call-control", "Play media");
   play.type = "button";
+  withIcon(play, "play-fill");
   play.hidden = true;
   const startPlayback = async () => {
     try { await remote.play(); play.hidden = true; }
@@ -1947,28 +1895,28 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   };
   play.addEventListener("click", () => void startPlayback());
   remote.addEventListener("playing", () => { play.hidden = true; });
-  const mic = control("Mute", "mic");
+  const mic = control("Mute", "microphone");
   mic.addEventListener("click", async () => {
     mic.disabled = true;
     try {
       const muted = await call.setMicrophoneMuted(!call.isMicrophoneMuted());
-      updateControl(mic, muted ? "Unmute" : "Mute", muted ? "muted" : "mic");
+      updateControl(mic, muted ? "Unmute" : "Mute", muted ? "microphone-slash" : "microphone");
       mic.classList.toggle("muted", muted);
     } catch (error) { say(`Microphone control failed: ${errorMessage(error)}`); }
     finally { mic.disabled = view.held(); }
   });
-  const camera = control("Camera off", "camera", "call-control", "Video");
+  const camera = control("Camera off", "video-camera", "call-control", "Video");
   camera.addEventListener("click", async () => {
     camera.disabled = true;
     try {
       const muted = await call.setLocalVideoMuted(!call.isLocalVideoMuted());
-      updateControl(camera, muted ? "Camera on" : "Camera off", "camera", "Video");
+      updateControl(camera, muted ? "Camera on" : "Camera off", muted ? "video-camera-slash" : "video-camera", "Video");
       camera.classList.toggle("muted", muted);
       refreshMedia();
     } catch (error) { say(`Camera control failed: ${errorMessage(error)}`); }
     finally { camera.disabled = view.held(); }
   });
-  const flip = control("Flip camera", "flip", "call-control", "Flip");
+  const flip = control("Flip camera", "camera-rotate", "call-control", "Flip");
   flip.hidden = true;
   flip.addEventListener("click", async () => {
     const current = call.localUsermediaStream?.getVideoTracks()[0];
@@ -1991,17 +1939,17 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     } catch (error) { say(`Could not switch camera: ${errorMessage(error)}`); }
     finally { flip.disabled = view.held(); }
   });
-  const share = control("Share screen", "screen", "call-control", "Share");
+  const share = control("Share screen", "monitor-arrow-up", "call-control", "Share");
   share.addEventListener("click", async () => {
     share.disabled = true;
     try {
       const enabled = await call.setScreensharingEnabled(!call.localScreensharingStream);
-      updateControl(share, enabled ? "Stop sharing" : "Share screen", "screen", enabled ? "Stop" : "Share");
+      updateControl(share, enabled ? "Stop sharing" : "Share screen", "monitor-arrow-up", enabled ? "Stop" : "Share");
       say(enabled ? "You are sharing your screen" : "Screen sharing stopped");
     } catch (error) { say(`Screen sharing failed: ${errorMessage(error)}`); }
     finally { share.disabled = view.held(); }
   });
-  const end = control(incoming ? "Decline" : "End call", "phone", "hangup-button", incoming ? "Decline" : "End");
+  const end = control(incoming ? "Decline" : "End call", "phone-disconnect-fill", "hangup-button", incoming ? "Decline" : "End");
   end.addEventListener("click", () => {
     stopRingtone();
     ringButton.hidden = true;
@@ -2019,7 +1967,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       if (connectedAt === null || call.state === CallState.Ended || call.isRemoteOnHold() === on) return;
       if (on && call.localScreensharingStream) {
         await call.setScreensharingEnabled(false);
-        updateControl(share, "Share screen", "screen", "Share");
+        updateControl(share, "Share screen", "monitor-arrow-up", "Share");
       }
       // A phone call can take the microphone or camera away for good.
       if (!on && callClient && call.localUsermediaStream?.getTracks().some((track) => track.readyState === "ended")) await callClient.getMediaHandler().updateLocalUsermediaStreams();
@@ -2041,7 +1989,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       timer.textContent = [connectedAt === null ? "" : callTime(Date.now() - connectedAt), place].filter(Boolean).join(" · ");
       hold.hidden = connectedAt === null;
       swap.hidden = connectedAt === null || other?.since() == null;
-      updateControl(hold, held ? "Resume call" : "Hold call", held ? "resume" : "hold", held ? "Resume" : "Hold");
+      updateControl(hold, held ? "Resume call" : "Hold call", held ? "play-fill" : "pause-fill", held ? "Resume" : "Hold");
       hold.classList.toggle("muted", held);
       for (const button of [mic, camera, flip, share]) button.disabled = held;
       if (connectedAt === null || call.state === CallState.Ended) return;
@@ -2061,9 +2009,9 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     if (dialog.open) dialog.close();
     removeCall(view);
   };
-  const hold = control("Hold call", "hold", "call-control", "Hold");
+  const hold = control("Hold call", "pause-fill", "call-control", "Hold");
   hold.addEventListener("click", () => { hold.disabled = true; void setHold(view, !view.held()).catch((error) => say(`Hold failed: ${errorMessage(error)}`)).finally(() => { hold.disabled = false; }); });
-  const swap = control("Swap calls", "swap", "call-control", "Swap");
+  const swap = control("Swap calls", "arrows-left-right", "call-control", "Swap");
   swap.addEventListener("click", () => { swap.disabled = true; void swapCalls(view).catch((error) => say(`Swap failed: ${errorMessage(error)}`)).finally(() => { swap.disabled = false; }); });
   /** Stops this account's other phones and browsers from ringing. */
   const stopOtherRinging = () => { stopNativeRinging(); if (callClient) void ringRoom(callClient, call.roomId, { state: "answered" }); };
@@ -2073,6 +2021,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     const endAndAnswer = element("button", "answer-button end-answer", "End & answer");
     endAndAnswer.type = "button";
     endAndAnswer.hidden = !waiting;
+    withIcon(answerButton, video ? "video-camera" : "phone-fill");
     answers = [answerButton, endAndAnswer];
     answerButton.type = "button";
     const answer = async (endOther: boolean) => {
@@ -2083,9 +2032,14 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       stopRingtone();
       ringButton.hidden = true;
       for (const button of answers) button.hidden = true;
-      updateControl(end, "End call", "phone", "End");
+      updateControl(end, "End call", "phone-disconnect-fill", "End");
       feedback.textContent = "Connecting…";
       stopOtherRinging();
+      try {
+        // Asked first: once answering fails, the caller can no longer be told.
+        const media = callClient?.getMediaHandler();
+        media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
+      } catch { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneBlocked); return; }
       try { await call.answer(true, video); }
       catch (error) {
         feedback.textContent = `Call failed: ${errorMessage(error)}`;
@@ -2128,19 +2082,30 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   remote.addEventListener("click", () => void startPlayback());
   call.on(sdk.CallEvent.FeedsChanged, refreshMedia);
   call.on(sdk.CallEvent.State, (state) => {
-    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; }
+    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; if (ringingCall?.call === call) ringingCall = null; }
     if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
     if (state === CallState.Ended) { ended(); return; }
-    if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); callConnected(); }
+    if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); callConnected(); keepQuiet(); }
     else if (state === CallState.Connecting && connectedAt === null) feedback.textContent = "Connecting…";
     callsChanged();
     refreshMedia();
   });
+  // Stops "New message" alerts for the call's own signals.
+  let quiet: ReturnType<typeof setInterval> | undefined;
+  const keepQuiet = () => {
+    const tell = () => { if (callClient) void ringRoom(callClient, call.roomId, { state: "busy" }); };
+    tell();
+    quiet = setInterval(tell, 60_000);
+  };
   const ended = () => {
     const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
-    setStatus(connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
+    clearInterval(quiet);
+    if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
+    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneBlocked : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
     finish();
   };
+  // Both people called at once: the library continues with the other call.
+  call.on(sdk.CallEvent.Replaced, (next) => { finish(); showCall(next, false, video); });
   call.on(sdk.CallEvent.LocalHoldUnhold, callsChanged);
   call.on(sdk.CallEvent.Error, (error) => say(`Call error: ${error.message}`));
   dialog.addEventListener("cancel", (event) => event.preventDefault());
@@ -2155,6 +2120,8 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   if (incoming && wantedCall && wantedCall.roomId === call.roomId && Date.now() < wantedCall.until) { wantedCall = null; ringingCall?.answer(); }
 }
 
+/** Declined on the ringing screen before this app had loaded the call. */
+let declinedAlert: { alias: string; at: number } | null = null;
 let ringingCall: { call: sdk.MatrixCall; roomId: string; answer: () => void; decline: () => void } | null = null;
 // A call answered from an alert before this app had loaded it.
 let wantedCall: { roomId: string; until: number } | null = null;
@@ -2164,10 +2131,10 @@ function answerFromAlert(roomId: string): void {
   if (openCalls().length >= maxOpenCalls || openCalls().some((call) => call.roomId === roomId)) return;
   const room = client?.getRoom(roomId);
   if (room && client && groupCallPeople(client, roomId).length) { showGroupRing(room, false); return; }
-  const wanted = { roomId, until: Date.now() + 20000 };
+  const wanted = { roomId, until: Date.now() + 30000 };
   wantedCall = wanted;
   setStatus("Connecting the call…");
-  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); } }, 20000);
+  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); } }, 30000);
 }
 
 const rangAt = new Map<string, number>();
@@ -2221,11 +2188,12 @@ function showGroupRing(room: Room, ringing: boolean): void {
   later.type = "button";
   later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); void ringRoom(target, room.roomId, { state: "answered" }); });
   dialog.append(actions, later);
-  const finish = () => { clearTimeout(timeout); stopRingtone(); groupRing = null; };
-  dialog.addEventListener("close", finish);
+  const ring = () => { if (ringing && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  document.addEventListener("visibilitychange", ring);
+  dialog.addEventListener("close", () => { clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
   groupRing = { roomId: room.roomId, refresh, close: () => dialog.close() };
   refresh();
-  if (ringing && ringtoneEnabled() && !(document.hidden && nativePushEnabled(currentSession?.userId || ""))) void startRingtone();
+  if (dialog.open) ring();
 }
 
 function isSmallRoom(room: Room): boolean {
@@ -2271,7 +2239,7 @@ async function startCall(roomId: string, video: boolean): Promise<void> {
   let ringing: Promise<string> | null = null;
   call.on(sdk.CallEvent.State, (state) => {
     if (state === CallState.Connecting || state === CallState.Connected) picked = true;
-    else if (state === CallState.Ended && ringing && !picked && call.hangupParty !== CallParty.Remote) void ringing.then((ring) => ringRoom(target, roomId, { state: "missed", ring }));
+    else if (state === CallState.Ended && ringing && !picked && call.hangupParty !== CallParty.Remote && call.hangupReason !== CallErrorCode.Replaced) void ringing.then((ring) => ringRoom(target, roomId, { state: "missed", ring }));
   });
   try {
     if (video) await call.placeVideoCall();
@@ -2678,7 +2646,16 @@ function activityCount(activity: Activity): number {
   return activity.invites.length + activity.live.length + activity.missed.filter(isNew).length + activity.unread.filter(isNew).length + activity.captures.filter(isNew).length;
 }
 
+/** A theme tried in Settings but not saved ends when Settings closes. */
+function dropThemePreview(): void {
+  const saved = localStorage.getItem(themeKey) || "system";
+  if (activeSection !== "settings" || themePreference === saved) return;
+  themePreference = saved;
+  applyTheme();
+}
+
 function openRoomFromList(roomId: string): void {
+  dropThemePreview();
   activeSection = "chats";
   activeRoomId = roomId;
   markRoomRead(roomId);
@@ -2689,13 +2666,15 @@ function openRoomFromList(roomId: string): void {
 }
 
 type RowAction = { label: string; run: () => void; quiet?: boolean };
-function activityRow(icon: string, title: string, detail: string, at: number, open: (() => void) | null, actions: RowAction[] = [], tone = ""): HTMLElement {
+function activityRow(sign: IconName | number, title: string, detail: string, at: number, open: (() => void) | null, actions: RowAction[] = [], tone = ""): HTMLElement {
   const row = element("div", `activity-row${tone ? ` ${tone}` : ""}`);
   const main = element(open ? "button" : "div", "activity-main");
   if (open && main instanceof HTMLButtonElement) { main.type = "button"; main.addEventListener("click", open); }
   const text = element("span", "activity-text");
   text.append(element("strong", "", title), element("span", "", detail));
-  main.append(element("span", "activity-icon", icon), text);
+  const badge = element("span", "activity-icon", typeof sign === "number" ? String(sign) : "");
+  if (typeof sign === "string") badge.append(icon(sign));
+  main.append(badge, text);
   if (at) {
     const time = element("time", "", timeAgo(at));
     time.title = new Date(at).toLocaleString();
@@ -2721,7 +2700,7 @@ function callBack(call: CallRecord): RowAction[] {
 }
 
 function liveCallRows(activity: Activity): HTMLElement[] {
-  return activity.live.map((room) => activityRow("☎", `Group call in ${roomTitle(room, currentSession?.userId)}`, groupCallPeople(client!, room.roomId).map((id) => senderName(room, id)).join(", "), 0, () => openRoomFromList(room.roomId),
+  return activity.live.map((room) => activityRow("phone", `Group call in ${roomTitle(room, currentSession?.userId)}`, groupCallPeople(client!, room.roomId).map((id) => senderName(room, id)).join(", "), 0, () => openRoomFromList(room.roomId),
     openCalls().length ? [] : [{ label: "Join", run: () => { openRoomFromList(room.roomId); showGroupRing(room, false); } }], "live"));
 }
 
@@ -2740,21 +2719,21 @@ function activityPanel(activity: Activity): HTMLElement {
     const who = name === inviterId || name.includes(inviterId) ? inviterId : `${name} (${inviterId})`;
     // Room names are encrypted, so an invitation usually cannot show one yet.
     const roomName = room.currentState.getStateEvents("m.room.name", "")?.getContent().name;
-    return activityRow("✉", `${name} invited you to ${typeof roomName === "string" && roomName ? roomName : "a private room"}`, `${who} · ${known ? "Check with them if you did not expect this" : "You share no other room, so check it is really them"}`, at, null, [
+    return activityRow("envelope-simple", `${name} invited you to ${typeof roomName === "string" && roomName ? roomName : "a private room"}`, `${who} · ${known ? "Check with them if you did not expect this" : "You share no other room, so check it is really them"}`, at, null, [
       { label: "Join", run: () => void client!.joinRoom(room.roomId).then(() => openRoomFromList(room.roomId), (error) => { setStatus(`Could not join: ${errorMessage(error)}`); renderApp(); }) },
       { label: "Decline", quiet: true, run: () => void client!.leave(room.roomId).then(() => client!.forget(room.roomId)).then(() => { setStatus("Invitation declined"); renderApp(); }, (error) => { setStatus(`Could not decline: ${errorMessage(error)}`); renderApp(); }) },
     ]);
   }));
   section("Missed calls", activity.missed.slice(0, 15).map((call) => {
     const name = senderName(call.room, call.personId);
-    return activityRow("↙", name, `Missed ${call.people ? "group" : call.video ? "video" : "voice"} call${place(call.room, name)}`, call.at, () => openRoomFromList(call.room.roomId), callBack(call), "missed");
+    return activityRow("phone-x", name, `Missed ${call.people ? "group" : call.video ? "video" : "voice"} call${place(call.room, name)}`, call.at, () => openRoomFromList(call.room.roomId), callBack(call), "missed");
   }));
   section("Unread", activity.unread.map(({ room, count, mentions, senders, at }) => {
     const names = senders.map((id) => senderName(room, id));
     const from = names.length > 2 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(" and ");
-    return activityRow(mentions ? "@" : String(Math.min(count, 99)), roomTitle(room, ownId), `${mentions ? "You were mentioned · " : ""}${count} new ${count === 1 ? "message" : "messages"} from ${from}`, at, () => openRoomFromList(room.roomId));
+    return activityRow(mentions ? "at" : Math.min(count, 99), roomTitle(room, ownId), `${mentions ? "You were mentioned · " : ""}${count} new ${count === 1 ? "message" : "messages"} from ${from}`, at, () => openRoomFromList(room.roomId));
   }));
-  section("Screen captures", activity.captures.slice(0, 10).map(({ room, senderId, at, kind }) => activityRow("▣", senderName(room, senderId), `${captureText(captureKind(kind))}${place(room)}`, at, () => openRoomFromList(room.roomId))));
+  section("Screen captures", activity.captures.slice(0, 10).map(({ room, senderId, at, kind }) => activityRow("camera", senderName(room, senderId), `${captureText(captureKind(kind))}${place(room)}`, at, () => openRoomFromList(room.roomId))));
   if (activity.unread.length) {
     const read = element("button", "text-button", "Mark all read");
     read.type = "button";
@@ -2835,6 +2814,7 @@ function showCallInvite(room: Room, wanted = false): void {
     const join = element("button", "primary", label);
     join.type = "button";
     join.addEventListener("click", async () => {
+      joining = true;
       clearTimeout(timeout);
       stopRingtone();
       stopNativeRinging();
@@ -2857,15 +2837,22 @@ function showCallInvite(room: Room, wanted = false): void {
   later.type = "button";
   later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); });
   dialog.append(actions, later);
-  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); stopRingtone(); groupRing = null; });
+  let joining = false;
+  const ring = () => { if (!joining && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  document.addEventListener("visibilitychange", ring);
+  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
   groupRing = { roomId: room.roomId, refresh: () => {}, close: () => dialog.close() };
-  if (ringtoneEnabled() && !(document.hidden && nativePushEnabled(currentSession?.userId || ""))) void startRingtone();
+  ring();
 }
 
 function roomCalls(room: Room, since = 0): CallRecord[] {
   const ownId = currentSession!.userId;
   const from = Math.max(since, roomClearTime(room.roomId));
   return [...callLog(room, ownId, from), ...groupCallLog(room, ownId, from)].sort((a, b) => b.at - a.at);
+}
+
+function callSign(call: CallRecord): IconName {
+  return call.outgoing ? "phone-outgoing" : call.result === "missed" ? "phone-x" : "phone-incoming";
 }
 
 function callSummary(call: CallRecord): string {
@@ -2878,8 +2865,9 @@ function callSummary(call: CallRecord): string {
 function callEntry(call: CallRecord): HTMLElement {
   const entry = element("div", `call-entry${call.result === "missed" ? " missed" : ""}`);
   const time = new Date(call.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const text = element("span", "", `${call.outgoing ? "↗" : "↙"} ${callSummary(call)}${call.outgoing ? "" : ` · ${senderName(call.room, call.personId)}`} · ${time}`);
+  const text = element("span", "", `${callSummary(call)}${call.outgoing ? "" : ` · ${senderName(call.room, call.personId)}`} · ${time}`);
   if (call.people) text.title = `Joined: ${call.people.map((id) => senderName(call.room, id)).join(", ")}`;
+  withIcon(text, callSign(call));
   entry.append(text);
   if (call.result === "ringing" || openCalls().length) return entry;
   for (const { label, run } of callBack(call)) {
@@ -2897,8 +2885,8 @@ function callButtons(room: Room): HTMLElement {
   const members = room.getJoinedMemberCount();
   if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent() || members < 2 || members > maxGroupCallSize) return buttons;
   for (const [label, video] of [["Voice call", false], ["Video call", true]] as const) {
-    const button = element("button", "call-icon-button", video ? "" : "☎");
-    if (video) button.append(videoCameraIcon());
+    const button = element("button", "call-icon-button");
+    button.append(icon(video ? "video-camera" : "phone"));
     button.type = "button";
     button.ariaLabel = button.title = label;
     button.addEventListener("click", () => {
@@ -2932,7 +2920,7 @@ function showCallDetails(room: Room, name: string): void {
   for (const call of calls.slice(0, 50)) {
     const row = element("div", `call-detail${call.result === "missed" ? " missed" : ""}`);
     const when = new Date(call.at).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-    row.append(element("strong", "", `${call.outgoing ? "↗ Outgoing" : "↙ Incoming"} · ${callSummary(call)}`), element("time", "", when));
+    row.append(withIcon(element("strong", "", `${call.outgoing ? "Outgoing" : "Incoming"} · ${callSummary(call)}`), callSign(call)), element("time", "", when));
     if (call.people) row.append(element("span", "", `Started by ${senderName(room, call.personId)} · Joined: ${call.people.map((id) => senderName(room, id)).join(", ")}`));
     list.append(row);
   }
@@ -3013,7 +3001,7 @@ function callsPanel(activity: Activity): HTMLElement {
     const name = callName(call.room, call);
     const title = roomTitle(call.room, currentSession?.userId);
     const detail = [callSummary(call), call.people ? `${call.people.length} joined` : title === name ? "" : title].filter(Boolean).join(" · ");
-    const row = activityRow(call.outgoing ? "↗" : "↙", group.length > 1 ? `${name} (${group.length})` : name, detail, 0, () => showCallDetails(call.room, call.people ? name : callName(call.room)), [], call.result === "missed" ? "missed" : "");
+    const row = activityRow(callSign(call), group.length > 1 ? `${name} (${group.length})` : name, detail, 0, () => showCallDetails(call.room, call.people ? name : callName(call.room)), [], call.result === "missed" ? "missed" : "");
     const time = element("time", "", new Date(call.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
     time.title = new Date(call.at).toLocaleString();
     row.querySelector(".activity-main")!.append(time);
@@ -3047,21 +3035,17 @@ function renderApp(): void {
     localStorage.setItem(notificationsSeenKey(currentSession.userId), String(notificationsSeenAt));
   }
   const unseen = activityCount(activity);
-  for (const [section, icon, label] of [["chats", "", "Rooms"], ["notifications", "", "Alerts"], ["calls", "☎", "Calls"], ["settings", "⚙", "Settings"]] as const) {
+  for (const [section, sign, label] of [["chats", "chat-circle-dots", "Rooms"], ["notifications", "bell", "Alerts"], ["calls", "phone", "Calls"], ["settings", "gear-six", "Settings"]] as const) {
     const button = element("button", `nav-item${activeSection === section ? " active" : ""}`);
     button.type = "button";
     button.ariaLabel = label;
     if (activeSection === section) button.setAttribute("aria-current", "page");
-    const navIcon = element("span", "nav-icon", icon);
-    if (section === "chats") navIcon.append(roomsIcon());
-    if (section === "notifications") navIcon.append(alertsIcon());
+    const navIcon = element("span", "nav-icon");
+    navIcon.append(icon(activeSection === section ? `${sign}-fill` : sign));
     button.append(navIcon, element("span", "nav-label", label));
     if (section === "notifications" && unseen) button.append(element("span", "nav-badge", String(Math.min(unseen, 99))));
     button.addEventListener("click", () => {
-      if (activeSection === "settings" && section !== "settings" && themePreference !== (localStorage.getItem(themeKey) || "system")) {
-        themePreference = localStorage.getItem(themeKey) || "system";
-        applyTheme();
-      }
+      if (section !== "settings") dropThemePreview();
       activeSection = section;
       if (section === "notifications") {
         notificationsSeenAt = Date.now();
@@ -3092,7 +3076,7 @@ function renderApp(): void {
   const logout = element("button", "text-button", "Sign out");
   logout.type = "button";
   logout.addEventListener("click", () => void confirmSignOut());
-  const recovery = element("button", "recovery-button", recoveryState === "setup" ? "Set up recovery key" : recoveryState === "restore" ? "Restore messages and profile photo" : recoveryState === "ready" ? "✓ Key backup enabled" : "Checking key backup…");
+  const recovery = element("button", "recovery-button", recoveryState === "setup" ? "Set up recovery key" : recoveryState === "restore" ? "Restore messages and profile photo" : recoveryState === "ready" ? "Key backup enabled" : "Checking key backup…");
   recovery.type = "button";
   recovery.disabled = recoveryState === "checking" || recoveryState === "ready";
   if (recoveryState === "setup") recovery.addEventListener("click", () => recoverySetupOptions());
@@ -3160,7 +3144,8 @@ function renderApp(): void {
   if (activeSection === "settings") void fullScreenCallsBlocked().then((blocked) => { fullScreen.hidden = !blocked; }).catch(() => {});
   const header = element("div", "section-header");
   header.append(element("h2", "", "Rooms"));
-  const create = element("button", "icon-button", "+");
+  const create = element("button", "icon-button");
+  create.append(icon("plus"));
   create.type = "button";
   create.title = "Create encrypted room";
   create.addEventListener("click", roomForm);
@@ -3189,12 +3174,12 @@ function renderApp(): void {
     const peer = room.getJoinedMemberCount() === 2 ? room.getJoinedMembers().find((member) => member.userId !== selfId)?.userId : undefined;
     row.append(roomAvatar(room, peer));
     const text = element("span", "room-text");
-    const unread = room.getUnreadNotificationCount() || 0;
+    const unread = activity.unread.find((item) => item.room === room)?.count ?? 0;
     const category = roomType(room) === "province" ? "Province channel" : roomType(room) === "announcements" ? "Announcements" : "Encrypted room";
     text.append(element("strong", "", roomTitle(room, currentSession.userId)), element("small", "", room.getMyMembership() === "invite" ? "Invitation" : unread ? `${unread} unread · ${category}` : room.hasEncryptionStateEvent() ? category : "Unencrypted room"));
     row.append(text);
-    if (pinnedRoomIds.includes(room.roomId)) row.append(element("span", "room-pin", "📌"));
-    row.addEventListener("click", () => { activeRoomId = room.roomId; markRoomRead(room.roomId); renderApp(); void refreshRoomPresence(room.roomId); void refreshRoomTrust(room.roomId); });
+    if (pinnedRoomIds.includes(room.roomId)) { const pin = element("span", "room-pin"); pin.append(icon("push-pin-fill")); row.append(pin); };
+    row.addEventListener("click", () => openRoomFromList(room.roomId));
     roomList.append(row);
   }
   if (rooms.length === 0) roomList.append(element("p", "empty-list", "No rooms yet. Create an encrypted room to begin."));
@@ -3290,7 +3275,7 @@ function renderApp(): void {
       ? "The photo is encrypted and shared with members of your current rooms."
       : "Create or join an encrypted room before saving a profile picture."), devices, updates, logout);
     const passwordCard = element("section", "settings-card");
-    passwordCard.append(element("h2", "", "Change password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
+    passwordCard.append(withIcon(element("h2", "", "Change password"), "password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
     const passwordForm = element("form", "display-name-form");
     const passwordFields: HTMLInputElement[] = [];
     for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
@@ -3322,7 +3307,7 @@ function renderApp(): void {
     });
     passwordCard.append(passwordForm);
     const appearance = element("section", "settings-card");
-    appearance.append(element("h2", "", "Appearance"), element("p", "", "Choose how the app looks on this device."));
+    appearance.append(withIcon(element("h2", "", "Appearance"), "palette"), element("p", "", "Choose how the app looks on this device."));
     const themeSelect = element("select", "theme-select");
     themeSelect.ariaLabel = "Theme";
     for (const [value, label] of [["system", "Use device setting"], ["light", "Light"], ["dark", "Dark"]]) {
@@ -3338,7 +3323,7 @@ function renderApp(): void {
     saveTheme.addEventListener("click", () => { localStorage.setItem(themeKey, themePreference); themeFeedback.textContent = "Appearance saved on this device."; });
     appearance.append(themeSelect, saveTheme, themeFeedback);
     const privacy = element("section", "settings-card");
-    privacy.append(element("h2", "", "Privacy & recovery"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), recovery, lostKey);
+    privacy.append(withIcon(element("h2", "", "Privacy & recovery"), "shield-check"), element("p", "", "Messages and attachments in encrypted rooms are protected on your device before upload."), recovery, lostKey);
     const notificationSettings = element("section", "settings-card");
     const ringtone = element("button", "recovery-button", ringtoneEnabled() ? "Incoming call ringtone: on" : "Incoming call ringtone: off");
     ringtone.type = "button";
@@ -3353,7 +3338,7 @@ function renderApp(): void {
       if (!started) { setStatus("Browser audio is blocked. Tap Test ringtone again after interacting with the page."); testRingtone.disabled = false; return; }
       setTimeout(() => { stopRingtone(); testRingtone.disabled = false; }, 4800);
     });
-    notificationSettings.append(element("h2", "", "Notifications"), element("p", "", "Alerts never contain message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, fullScreen, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone, typingToggle);
+    notificationSettings.append(withIcon(element("h2", "", "Notifications"), "bell"), element("p", "", "Alerts never contain message text. On iPhone, install the website to the Home Screen before enabling it."), alerts, backgroundPush, fullScreen, testBackgroundPush, element("p", "setting-feedback", pushFeedbackText || (pushEnabled ? "Background push is enabled on this device." : "Background push is off on this device.")), ringtone, testRingtone, typingToggle);
     if (!pushAvailable) notificationSettings.append(element("p", "setting-feedback", "Background push needs the HTTPS website in a supported browser."));
     const about = element("section", "settings-card");
     const aboutName = element("h2", "", brandName);
@@ -3373,11 +3358,15 @@ function renderApp(): void {
     content.append(callsPanel(activity));
   } else if (!room) {
     const empty = element("div", "welcome");
-    empty.append(element("div", "welcome-icon", "✦"), element("h2", "", "Stay connected across the team"), element("p", "", "Choose a conversation or create an encrypted room."));
+    const welcome = element("div", "welcome-icon");
+    welcome.append(icon("chats-circle"));
+    empty.append(welcome, element("h2", "", "Stay connected across the team"), element("p", "", "Choose a conversation or create an encrypted room."));
     content.append(empty);
   } else {
     const top = element("header", "conversation-header");
-    const back = element("button", "back-button", "← Rooms");
+    const back = element("button", "back-button");
+    back.append(icon("caret-left"));
+    back.ariaLabel = back.title = "Back to rooms";
     back.type = "button";
     back.addEventListener("click", () => { activeRoomId = null; renderApp(); });
     const heading = element("div", "room-heading");
@@ -3390,12 +3379,15 @@ function renderApp(): void {
     const activity = room.getJoinedMemberCount() === 2 && other
       ? presenceLabel(other.userId)
       : `${membersOnline} of ${room.getJoinedMemberCount()} online`;
-    headingText.append(element("h2", "", roomTitle(room, currentSession.userId)), element("small", "", `${room.hasEncryptionStateEvent() ? "🔒 " : ""}${activity}`));
+    const presence = element("small", "", activity);
+    if (room.hasEncryptionStateEvent()) withIcon(presence, "lock-simple-fill");
+    headingText.append(element("h2", "", roomTitle(room, currentSession.userId)), presence);
     heading.append(headingText);
     const roomActions = element("div", "room-actions");
     if (room.getMyMembership() === "join") {
       const searching = searchByRoom.has(room.roomId);
-      const searchToggle = element("button", "icon-button search-toggle", searching ? "×" : "⌕");
+      const searchToggle = element("button", "icon-button search-toggle");
+      searchToggle.append(icon(searching ? "x" : "magnifying-glass"));
       searchToggle.type = "button";
       searchToggle.ariaLabel = searching ? "Close search" : "Search this chat";
       searchToggle.title = searchToggle.ariaLabel;
@@ -3409,7 +3401,8 @@ function renderApp(): void {
     const more = element("details", "room-menu");
     more.open = openRoomMenu === room.roomId;
     more.addEventListener("toggle", () => { openRoomMenu = more.open ? room.roomId : null; });
-    const moreLabel = element("summary", "", "⋮");
+    const moreLabel = element("summary");
+    moreLabel.append(icon("dots-three-vertical"));
     moreLabel.ariaLabel = "More room options";
     moreLabel.title = "More room options";
     const menuItems = element("div", "room-menu-items");
@@ -3422,31 +3415,31 @@ function renderApp(): void {
         try { await client?.setRoomMutePushRule("global", room.roomId, !muted); setStatus(muted ? "Room alerts on" : "Room alerts muted"); renderApp(); }
         catch (error) { setStatus(`Could not change room alerts: ${errorMessage(error)}`); }
       });
-      menuItems.append(mute);
+      menuItems.append(withIcon(mute, muted ? "bell" : "bell-slash"));
       const pin = element("button", "text-button", pinnedRoomIds.includes(room.roomId) ? "Unpin room" : "Pin room");
       pin.type = "button";
       pin.addEventListener("click", () => void togglePinnedRoom(room.roomId));
-      menuItems.append(pin);
+      menuItems.append(withIcon(pin, "push-pin"));
       const starred = element("button", "text-button", "Starred messages");
       starred.type = "button";
       starred.addEventListener("click", () => void showStarredMessages(room.roomId));
-      menuItems.append(starred);
+      menuItems.append(withIcon(starred, "star"));
       const wallpaper = element("button", "text-button", "Change background");
       wallpaper.type = "button";
       wallpaper.addEventListener("click", () => showRoomWallpaper(room.roomId));
-      menuItems.append(wallpaper);
+      menuItems.append(withIcon(wallpaper, "image"));
       const invite = element("button", "text-button", "Invite");
       invite.type = "button";
       invite.addEventListener("click", () => inviteForm(room.roomId));
-      menuItems.append(invite);
+      menuItems.append(withIcon(invite, "user-plus"));
       const members = element("button", "text-button", "Room details");
       members.type = "button";
       members.addEventListener("click", () => roomDetails(room.roomId));
-      menuItems.append(members);
+      menuItems.append(withIcon(members, "users-three"));
       if (room.hasEncryptionStateEvent() && room.getJoinedMemberCount() === 2 && !usesGroupCalls(room)) {
         for (const [label, video] of [["Voice call", false], ["Video call", true]] as const) {
-          const callButton = element("button", "toolbar-call", video ? "" : "☎");
-          if (video) callButton.append(videoCameraIcon());
+          const callButton = element("button", "toolbar-call");
+          callButton.append(icon(video ? "video-camera" : "phone"));
           callButton.type = "button";
           callButton.ariaLabel = label;
           callButton.title = label;
@@ -3456,8 +3449,8 @@ function renderApp(): void {
       } else if (room.hasEncryptionStateEvent() && usesGroupCalls(room) && room.getJoinedMemberCount() <= maxGroupCallSize && client) {
         const live = groupCallPeople(client, room.roomId).length > 0;
         for (const [label, video] of (live ? [] : [["Group voice call", false], ["Group video call", true]]) as [string, boolean][]) {
-          const callButton = element("button", "toolbar-call", video ? "" : "☎");
-          if (video) callButton.append(videoCameraIcon());
+          const callButton = element("button", "toolbar-call");
+          callButton.append(icon(video ? "video-camera" : "phone"));
           callButton.type = "button";
           callButton.ariaLabel = label;
           callButton.title = label;
@@ -3470,12 +3463,12 @@ function renderApp(): void {
       const clear = element("button", "text-button", "Clear chat on this device");
       clear.type = "button";
       clear.addEventListener("click", () => void clearRoomChat(room.roomId));
-      menuItems.append(clear);
+      menuItems.append(withIcon(clear, "broom"));
     }
     const remove = element("button", "text-button menu-danger", "Delete room");
     remove.type = "button";
     remove.addEventListener("click", () => void removeRoom(room.roomId));
-    menuItems.append(remove);
+    menuItems.append(withIcon(remove, "trash"));
     roomActions.append(more);
     top.append(heading, roomActions);
     content.append(top);
@@ -3723,7 +3716,8 @@ function renderApp(): void {
           const failed = event.status === EventStatus.NOT_SENT || event.status === EventStatus.CANCELLED;
           const pending = event.status === EventStatus.ENCRYPTING || event.status === EventStatus.SENDING || event.status === EventStatus.QUEUED;
           const readCount = eventId ? room.getJoinedMembers().filter((member) => member.userId !== currentSession!.userId && room.hasUserReadEvent(member.userId, eventId)).length : 0;
-          const delivery = element("span", "delivery-status", failed ? "! Not sent" : pending ? "◷" : readCount ? "✓✓" : "✓");
+          const delivery = element("span", "delivery-status", failed ? "Not sent" : "");
+          withIcon(delivery, failed ? "warning-circle" : pending ? "clock" : readCount ? "checks" : "check");
           if (readCount) delivery.classList.add("read");
           delivery.title = failed ? "Message was not delivered" : pending ? "Sending message" : readCount ? `Read by ${readCount}` : "Delivered to server; recipient delivery is unknown";
           delivery.ariaLabel = delivery.title;
@@ -3742,17 +3736,17 @@ function renderApp(): void {
         const reply = sent && room.maySendMessage() ? () => { editingByRoom.delete(room.roomId); replyToByRoom.set(room.roomId, eventId!); renderApp(); focusComposer(); } : undefined;
         const openMenu = () => {
           const items: MenuItem[] = [];
-          if (reply) items.push({ label: "Reply", run: reply });
-          if (sent && message.msgtype === "m.text" && !viewOnce) items.push({ label: "Copy", run: () => void navigator.clipboard.writeText(String(message.body ?? "")).then(() => setStatus("Message copied"), () => setStatus("Could not copy the message")) });
-          if (reply && own && message.msgtype === "m.text" && !viewOnce) items.push({ label: "Edit", run: () => {
+          if (reply) items.push({ icon: "arrow-bend-up-left", label: "Reply", run: reply });
+          if (sent && message.msgtype === "m.text" && !viewOnce) items.push({ icon: "copy", label: "Copy", run: () => void navigator.clipboard.writeText(String(message.body ?? "")).then(() => setStatus("Message copied"), () => setStatus("Could not copy the message")) });
+          if (reply && own && message.msgtype === "m.text" && !viewOnce) items.push({ icon: "pencil-simple", label: "Edit", run: () => {
             replyToByRoom.delete(room.roomId);
             editingByRoom.set(room.roomId, eventId!);
             renderApp();
             focusComposer(String(message.body ?? ""));
           } });
-          if (sent && !viewOnce && !messageExpiry(event)) items.push({ label: starred ? "Remove star" : "Star message", run: () => void toggleStarredMessage(room.roomId, eventId!) });
-          if (own) items.push({ label: "Info", run: () => showMessageInfo(room, event) });
-          if (own && sent) items.push({ label: "Delete message", danger: true, run: () => void deleteMessage(room.roomId, eventId!) });
+          if (sent && !viewOnce && !messageExpiry(event)) items.push({ icon: "star", label: starred ? "Remove star" : "Star message", run: () => void toggleStarredMessage(room.roomId, eventId!) });
+          if (own) items.push({ icon: "info", label: "Info", run: () => showMessageInfo(room, event) });
+          if (own && sent) items.push({ icon: "trash", label: "Delete message", danger: true, run: () => void deleteMessage(room.roomId, eventId!) });
           const choices = reply ? quickReactions.map((key) => {
             const mine = keys?.get(key)?.find((item) => item.getSender() === currentSession!.userId);
             return { key, mine: Boolean(mine), run: () => void toggleReaction(room, eventId!, key, mine) };
@@ -3760,11 +3754,12 @@ function renderApp(): void {
           if (items.length) openMessageMenu(bubble, choices, items);
         };
         const starred = starredMessages.some((ref) => ref.roomId === room.roomId && ref.eventId === eventId);
-        if (starred) meta.prepend(element("span", "star-mark", "★"));
+        if (starred) { const mark = element("span", "star-mark"); mark.append(icon("star-fill")); meta.prepend(mark); }
         bubble.append(meta);
         if (chipRow) bubble.append(chipRow);
         if (own || sent) {
-          const more = element("button", "message-more", "⋮");
+          const more = element("button", "message-more");
+          more.append(icon("dots-three-vertical"));
           more.type = "button";
           more.ariaLabel = more.title = "Message options";
           more.addEventListener("click", openMenu);
@@ -3804,7 +3799,7 @@ function renderApp(): void {
       const expirySelect = element("select", "expiry-select");
       expirySelect.ariaLabel = "Disappearing messages timer";
       expirySelect.title = "New messages from you disappear after this time";
-      for (const [duration, label] of [[0, "∞"], [60_000, "1m"], [3_600_000, "1h"], [86_400_000, "1d"], [604_800_000, "7d"]] as const) {
+      for (const [duration, label] of [[0, "Off"], [60_000, "1m"], [3_600_000, "1h"], [86_400_000, "1d"], [604_800_000, "7d"]] as const) {
         const option = element("option", "", label);
         option.value = String(duration);
         expirySelect.append(option);
@@ -3827,25 +3822,17 @@ function renderApp(): void {
           void client?.sendTyping(room.roomId, true, 5000).catch(() => {});
         }
       });
-      const send = element("button", "primary send-button", "➤");
+      const send = element("button", "primary send-button");
+      send.append(icon("paper-plane-right-fill"));
       send.type = "submit";
       send.ariaLabel = send.title = "Send";
+      // Keeps the phone keyboard open.
+      send.addEventListener("pointerdown", (event) => event.preventDefault());
       const attach = element("button", "attach-button");
       attach.type = "button";
       attach.title = "Attach file";
       attach.ariaLabel = "Attach file";
-      const paperclip = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      paperclip.setAttribute("viewBox", "0 0 24 24");
-      paperclip.setAttribute("aria-hidden", "true");
-      paperclip.setAttribute("fill", "none");
-      paperclip.setAttribute("stroke", "currentColor");
-      paperclip.setAttribute("stroke-width", "1.8");
-      paperclip.setAttribute("stroke-linecap", "round");
-      paperclip.setAttribute("stroke-linejoin", "round");
-      const clipPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      clipPath.setAttribute("d", "m21.4 11.6-8.8 8.8a6 6 0 0 1-8.5-8.5L13.7 2.3a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9");
-      paperclip.append(clipPath);
-      attach.append(paperclip);
+      attach.append(icon("paperclip"));
       const fileInput = element("input");
       fileInput.type = "file";
       fileInput.className = "file-input";
@@ -3856,12 +3843,15 @@ function renderApp(): void {
         if (file) sendAttachmentDialog(room.roomId, file);
         fileInput.value = "";
       });
-      const record = element("button", "record-button", "🎙");
+      const record = element("button", "record-button");
+      record.append(icon("microphone"));
       record.type = "button";
       record.title = "Record voice message";
       record.ariaLabel = "Record voice message";
       record.addEventListener("click", () => void recordVoiceMessage(room.roomId));
-      form.append(fileInput, attach, expirySelect, input, record, send);
+      const expiry = element("label", "expiry");
+      expiry.append(icon("timer"), expirySelect);
+      form.append(fileInput, attach, expiry, input, record, send);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const body = input.value.trim();
@@ -4339,6 +4329,7 @@ onNativeAlertAction(({ action, room }) => {
   if (action !== "decline") { void openAlertAlias(room, action === "answer"); return; }
   const userId = currentSession?.userId;
   const ringing = ringingCall;
+  if (!ringing) declinedAlert = { alias: room, at: Date.now() };
   if (userId && ringing) void roomForAlias(userId, [ringing.roomId], room).then((roomId) => { if (roomId) ringing.decline(); });
 });
 
@@ -4351,7 +4342,24 @@ onCallsChanged((calls) => {
 window.addEventListener("anomychat-phone", (event) => void phoneCallChanged((event as Event & { busy?: boolean }).busy === true));
 window.addEventListener("anomychat-end-call", () => { (openCalls().find((call) => !call.held()) ?? openCalls()[0])?.end(); });
 showNativeCall(null);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void offerUpdate(); });
+let hiddenAt = Date.now();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (client && Date.now() - hiddenAt > 5000) wake();
+  if (client && activeSection === "chats" && activeRoomId) { markRoomRead(activeRoomId); renderApp(); }
+  void offerUpdate();
+});
+function wake(): void { if (client?.isInitialSyncComplete()) void syncNow(client); }
+// Sent by the Android app when a call alert arrives.
+window.addEventListener("anomychat-wake", wake);
+window.addEventListener("online", wake);
+let lastTick = Date.now();
+setInterval(() => {
+  // A gap means the computer slept.
+  if (Date.now() - lastTick > 20_000) wake();
+  lastTick = Date.now();
+}, 5000);
+window.addEventListener("pagehide", () => leaveGroupCall());
 
 finishPendingWipes();
 const saved = loadSession();

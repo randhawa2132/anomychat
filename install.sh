@@ -87,7 +87,15 @@ create_admin() {
   done
 }
 
+open_firewall() {
+  command -v ufw >/dev/null && [[ "$(as_root ufw status)" == *"Status: active"* ]] || return 0
+  as_root ufw allow 80/tcp >/dev/null
+  as_root ufw allow 443/tcp >/dev/null
+  if as_root test -f "$folder/infra/server/data/turn/turnserver.conf"; then as_root ufw allow 3478 >/dev/null; as_root ufw allow 49160:49200/udp >/dev/null; fi
+}
+
 start() {
+  open_firewall
   say "Starting the server"
   if as_root test -f "$folder/infra/server/data/turn/turnserver.conf"; then compose --profile turn up -d --build; else compose up -d --build; fi
   wait_until_up
@@ -116,6 +124,7 @@ main() {
   printf '\nAnomyChat setup\nMade by Sukh Randhawa, techydezires.com\n'
   check_machine
   if as_root test -f "$folder/infra/server/.env"; then update; return; fi
+  if [[ "$(id -u)" != 0 && -d /opt/anomychat && -z "${ANOMYCHAT_DIR:-}" ]]; then stop "AnomyChat was installed here as root. To update it, run: sudo bash install.sh"; fi
   if command -v ss >/dev/null && [[ -n "$(as_root ss -Hltn '( sport = :80 or sport = :443 )')" ]]; then
     stop "Another website is already running on this computer (port 80 or 443). Stop it first, or use a different computer."
   fi
@@ -156,11 +165,7 @@ main() {
   run bash "$folder/infra/server/deploy-web.sh"
   if [[ "$calls" == yes ]]; then
     local_ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
-    run bash "$folder/infra/server/setup-turn.sh" "$public_ip" "$local_ip" || { calls=no; note "Calls were not set up. See step 8 in docs/GETTING_STARTED.md."; }
-  fi
-  if command -v ufw >/dev/null && [[ "$(as_root ufw status)" == *"Status: active"* ]]; then
-    as_root ufw allow 80/tcp >/dev/null; as_root ufw allow 443/tcp >/dev/null
-    if [[ "$calls" == yes ]]; then as_root ufw allow 3478 >/dev/null; as_root ufw allow 49160:49200/udp >/dev/null; fi
+    run bash "$folder/infra/server/setup-turn.sh" "$public_ip" "$local_ip" || { calls=no; note "Calls were not set up. See "Calls, push, and production checks" in docs/DEPLOYMENT.md."; }
   fi
   start
   create_admin "$admin"

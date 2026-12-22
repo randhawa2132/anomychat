@@ -2,6 +2,7 @@
 // Media is WebRTC (DTLS-SRTP, end to end between devices); call setup goes over encrypted to-device messages.
 import type { MatrixClient, Room } from "matrix-js-sdk";
 import "./call-crypto";
+import { callControl, updateCallControl } from "./icons.ts";
 import { addCall, callConnected, callTime, openCalls, otherCall, removeCall, setHold, swapCalls, type LiveCall } from "./calls.ts";
 import { GroupCallIntent, GroupCallType, GroupCallEvent, GroupCallState, type GroupCall } from "matrix-js-sdk/lib/webrtc/groupCall";
 import type { CallFeed } from "matrix-js-sdk/lib/webrtc/callFeed";
@@ -95,12 +96,11 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   const feedback = el("p", "call-feedback", "Joining…");
   const grid = el("div", "group-call-grid");
   const controls = el("div", "call-controls");
-  const mic = el("button", "call-control", "Mute");
-  const camera = el("button", "call-control", "Camera off");
-  const leave = el("button", "hangup-button", "Leave");
-  const hold = el("button", "call-control", "Hold");
-  const swap = el("button", "call-control", "Swap");
-  for (const button of [mic, camera, hold, swap, leave]) button.type = "button";
+  const mic = callControl("Mute", "microphone");
+  const camera = callControl("Camera off", "video-camera", "call-control", "Video");
+  const leave = callControl("Leave", "phone-disconnect-fill", "hangup-button");
+  const hold = callControl("Hold", "pause-fill");
+  const swap = callControl("Swap", "arrows-left-right");
   controls.append(mic, ...(video ? [camera] : []), hold, swap, leave);
   const timer = el("p", "call-timer");
   dialog.append(el("h2", "", title), feedback, timer, grid, controls);
@@ -120,7 +120,10 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     // A phone call can take the microphone or camera away for good.
     if (!on && call.localCallFeed?.stream.getTracks().some((track) => track.readyState === "ended")) await client.getMediaHandler().updateLocalUsermediaStreams();
     if (before.mic && !await call.setMicrophoneMuted(on)) throw new Error("the microphone did not respond");
-    if (before.camera) await call.setLocalVideoMuted(on);
+    if (before.camera && !await call.setLocalVideoMuted(on)) {
+      if (before.mic) await call.setMicrophoneMuted(!on);
+      throw new Error("the camera did not respond");
+    }
     held = on;
     render();
   };
@@ -162,14 +165,16 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     const other = otherCall(view);
     hold.hidden = joinedAt === null;
     swap.hidden = other?.since() == null;
-    hold.textContent = held ? "Resume" : "Hold";
+    updateCallControl(hold, held ? "Resume" : "Hold", held ? "play-fill" : "pause-fill");
     mic.disabled = camera.disabled = held;
     dialog.classList.toggle("on-hold", held);
     timer.textContent = joinedAt === null ? "" : callTime(Date.now() - joinedAt);
     if (held) feedback.textContent = "On hold";
     else if (call.state === GroupCallState.Entered) feedback.textContent = others > 0 ? `${others + 1} in call` : "Waiting for others to join…";
-    mic.textContent = call.isMicrophoneMuted() ? "Unmute" : "Mute";
-    camera.textContent = call.isLocalVideoMuted() ? "Camera on" : "Camera off";
+    const muted = call.isMicrophoneMuted();
+    updateCallControl(mic, muted ? "Unmute" : "Mute", muted ? "microphone-slash" : "microphone");
+    const dark = call.isLocalVideoMuted();
+    updateCallControl(camera, dark ? "Camera on" : "Camera off", dark ? "video-camera-slash" : "video-camera", "Video");
   };
   const showError = (error: Error): void => { feedback.textContent = `Call error: ${error.message}`; };
   const end = (): void => {

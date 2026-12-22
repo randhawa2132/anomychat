@@ -24,7 +24,7 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         visible = true;
-        Alerts.clearAll(this);
+        Alerts.clearMessages(this);
         if (Build.VERSION.SDK_INT >= 34) {
             screenCaptureCallback = () -> {
                 if (bridge != null && bridge.getWebView() != null) {
@@ -34,6 +34,12 @@ public class MainActivity extends BridgeActivity {
             };
             registerScreenCaptureCallback(getMainExecutor(), screenCaptureCallback);
         }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Alerts.showRinging(this);
     }
 
     @Override

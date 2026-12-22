@@ -20,6 +20,8 @@ public class AlertsPlugin extends Plugin {
     public void load() {
         current = new WeakReference<>(this);
         handle(getActivity().getIntent());
+        if (declined != null) send("decline", declined);
+        declined = null;
     }
 
     @Override
@@ -32,7 +34,9 @@ public class AlertsPlugin extends Plugin {
         if (room == null || !Alerts.key(getContext()).equals(intent.getStringExtra("key"))) return;
         // Consumed, so reopening the app later does not repeat it.
         intent.removeExtra("key");
-        send(Alerts.ANSWER.equals(intent.getAction()) ? "answer" : "open", room);
+        boolean answer = Alerts.ANSWER.equals(intent.getAction());
+        if (answer) Alerts.answered(getContext(), room);
+        send(answer ? "answer" : "open", room);
     }
 
     private void send(String action, String room) {
@@ -42,10 +46,12 @@ public class AlertsPlugin extends Plugin {
         notifyListeners("action", event, true);
     }
 
-    /** Tells the caller too, but only while the app is still running in the background. */
+    private static String declined;
+    /** Tells the caller too, as soon as the app runs. */
     static void decline(String room) {
         AlertsPlugin plugin = current.get();
         if (plugin != null) plugin.send("decline", room);
+        else declined = room;
     }
 
     @PluginMethod

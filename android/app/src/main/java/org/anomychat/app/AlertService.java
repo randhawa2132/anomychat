@@ -16,6 +16,8 @@ public class AlertService extends MessagingService {
         String caller = data.get("caller");
         if (caller != null && !caller.matches("[A-Za-z0-9_-]{22}")) caller = null;
         Alerts.createChannels(this);
+        // The open app may be waiting on a dead connection.
+        if (!kind.equals("message") && !kind.equals("test")) AlertsPlugin.callEvent("anomychat-wake", "{}");
         if (kind.equals("test")) { Alerts.showTest(this); return; }
         if (room == null || !room.matches("[A-Za-z0-9_-]{22}")) {
             if (kind.equals("message") && !MainActivity.visible) Alerts.showMessage(this, "");

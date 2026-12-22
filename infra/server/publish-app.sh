@@ -3,7 +3,7 @@
 set -euo pipefail
 
 apk="${1:-}"; version="${2:-}"; code="${3:-}"
-if [[ ! -f "$apk" || ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ || ! "$code" =~ ^[0-9]+$ ]]; then
+if [[ ! -f "$apk" || ! "$version" =~ ^[0-9]+(\.[0-9]+)+$ || ! "$code" =~ ^[1-9][0-9]*$ ]]; then
   echo "Usage: bash infra/server/publish-app.sh <file.apk> <version> <versionCode>" >&2
   echo "Both numbers are in android/app/build.gradle, for example 0.1.10 and 11." >&2
   exit 1

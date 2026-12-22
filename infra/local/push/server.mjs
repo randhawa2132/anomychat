@@ -100,6 +100,7 @@ const registrations = createLimiter(30, 10 * 60 * 1000);
 const alerts = createLimiter(60, 60 * 1000);
 // However many callers there are, one person gets only a few rings from invitations.
 const invitedRings = createLimiter(4, 60 * 1000);
+const callerRings = createLimiter(12, 60 * 1000);
 /** Per-device code for a room or person, so Google never sees who talks to whom. */
 function alias(item, id) {
   return createHmac("sha256", item.token).update(id).digest("base64url").slice(0, 22);
@@ -141,7 +142,7 @@ async function invitedAcquaintances(request, caller, roomId, shared) {
   if ((await read("state/m.room.create/"))?.type !== "org.anomychat.call") return [];
   const invites = (await read("members?membership=invite"))?.chunk || [];
   const rooms = await Promise.all(shared.map((id) => joinedMembers(request, id)));
-  return ringableInvites(invites, caller, rooms, maxRingMembers).filter(invitedRings);
+  return ringableInvites(invites, caller, rooms, maxRingMembers).filter((user) => invitedRings(user));
 }
 const recentTests = new Map();
 const server = createServer(async (request, response) => {
@@ -227,7 +228,7 @@ const server = createServer(async (request, response) => {
       const caller = await userId(request);
       if (!caller) return json(response, 401, { error: "Sign in to call" });
       const { roomId, video, state, shared, ring: ringId } = await body(request);
-      if (!validRoomId(roomId) || ![undefined, "missed", "answered"].includes(state)) return json(response, 400, { error: "Invalid room" });
+      if (!validRoomId(roomId) || ![undefined, "missed", "answered", "busy", "over"].includes(state)) return json(response, 400, { error: "Invalid room" });
       // Synapse only lists members to someone who is in the room.
       const members = await joinedMembers(request, roomId);
       if (!members?.includes(caller)) return json(response, 403, { error: "Join the room to call" });
@@ -236,7 +237,12 @@ const server = createServer(async (request, response) => {
       if (members.length > maxRingMembers) return json(response, 400, { error: "This room is too large to call" });
       const now = Date.now();
       for (const [key, until] of quietUntil) if (until < now) quietUntil.delete(key);
-      for (const [key, ring] of activeRings) if (ring.at < now - ringMs) activeRings.delete(key);
+      for (const [key, ring] of activeRings) if (ring.at < now - ringMs - 30000) activeRings.delete(key);
+      if (state === "busy" || state === "over") {
+        // Call signals also arrive as events, so a two-person chat stays quiet during its call.
+        if (members.length === 2) for (const member of members) quietUntil.set(`${member} ${roomId}`, now + (state === "busy" ? 90000 : 8000));
+        return json(response, 200, { sent: 0 });
+      }
       if (state) {
         const ring = activeRings.get(roomId);
         // The caller gives up, or someone who was called answers or declines.
@@ -248,13 +254,14 @@ const server = createServer(async (request, response) => {
         return json(response, 200, { sent: results.filter((result) => result.status === "fulfilled").length });
       }
       for (const [key, timestamp] of recentRings) if (timestamp < now - 60000) recentRings.delete(key);
-      if (recentRings.has(`caller ${caller}`) && now - recentRings.get(`caller ${caller}`) < 5000) return json(response, 429, { error: "Wait a moment before calling again" });
-      recentRings.set(`caller ${caller}`, now);
+      const ringKey = `caller ${caller} ${roomId}`;
+      if (now - (recentRings.get(ringKey) || 0) < 2000 || !callerRings(caller)) return json(response, 429, { error: "Wait a moment before calling again" });
+      recentRings.set(ringKey, now);
       activeRings.set(roomId, { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "" });
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item));
       const results = await Promise.allSettled(targets.map(async (item) => {
         await send(item, "call", roomId, video === true, caller);
-        quietUntil.set(`${item.owner} ${roomId}`, now + ringMs);
+        quietUntil.set(`${item.owner} ${roomId}`, now + ringMs + 10000);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) console.warn("Call alerts not accepted by the push provider:", failed);

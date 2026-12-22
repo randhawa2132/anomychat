@@ -126,7 +126,7 @@ Turn on alerts in **Settings → Notifications**.
 
 **Make backups.** If the disk breaks and you have no copy, everything is lost. [Operations](OPERATIONS.md) explains how. This part is more technical, so ask for help if you need it, but do not skip it.
 
-**Install updates.** Run the same line from step 4 again. It sees that AnomyChat is installed and offers to update it. Accounts and chats are kept.
+**Install updates.** Run the same line from step 4 again. If you installed as `root` and now use your own account, end the line with `sudo bash install.sh` instead of `bash install.sh`. It sees that AnomyChat is installed and offers to update it. Accounts and chats are kept.
 
 **Let Ubuntu update itself:**
 

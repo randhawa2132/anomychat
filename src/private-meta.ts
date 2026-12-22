@@ -146,16 +146,18 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
 }
 
 /** Announces this account's display name, encrypted, in every joined encrypted room. */
-export async function sendOwnName(client: MatrixClient, name: string): Promise<void> {
+export async function sendOwnName(client: MatrixClient, name: string): Promise<boolean> {
   const ownId = client.getUserId();
   const value = text(name, 80);
-  if (!ownId || !value) return;
+  if (!ownId || !value) return false;
   cache.people[ownId] = { value, ts: Date.now() };
   save();
+  let sent = false;
   for (const room of client.getRooms()) {
     if (room.getMyMembership() !== "join" || !room.hasEncryptionStateEvent() || !room.maySendMessage()) continue;
-    await sendRoomMeta(client, room).catch(() => {});
+    await sendRoomMeta(client, room).then(() => { sent = true; }, () => {});
   }
+  return sent;
 }
 
 /** New sign-ins never migrate: by then a readable name could be the server's own. */
@@ -190,8 +192,9 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
     }
     const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
     if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
-      if (!privatePersonName(ownId)) await sendOwnName(client, plainOwn);
-      await client.setDisplayName("");
+      // The public name goes only once a room has the encrypted one.
+      if (await sendOwnName(client, privatePersonName(ownId) || plainOwn)) await client.setDisplayName("");
+      else failed = true;
     }
     if (!failed) skipMetaMigration(ownId);
   } catch { /* Tried again on the next start. */ }

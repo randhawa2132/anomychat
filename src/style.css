@@ -135,7 +135,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
   .sidebar-top{padding:13px 18px 8px}.brand{padding:0}.sidebar-top .brand .room-avatar{width:40px;height:40px}
   .conversation-header{flex-direction:row;align-items:center;padding:8px 11px;gap:8px;min-height:66px}
   .room-heading{gap:6px;flex:1}.room-heading .room-avatar{width:36px;height:36px}.room-heading-text h2{font-size:15px}.room-heading-text small{font-size:10px}
-  .back-button{font-size:0;display:block;padding:6px}.back-button::first-letter{font-size:22px}
+  .back-button{display:grid;padding:6px}
   .room-actions{justify-content:flex-end;gap:0}.toolbar-call,.room-menu summary{width:34px;height:34px;font-size:19px}
   .toolbar-call svg{width:19px;height:19px}
   .timeline{padding:14px}.message{max-width:87%}.composer{padding:8px;gap:5px}.composer input{padding:10px}.composer .primary{padding:10px}
@@ -207,13 +207,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .message .reaction-row{clear:both;padding:5px 0 0;margin:0;border:0;background:none}
 .message-more{position:absolute;top:1px;right:1px;width:26px;height:26px;padding:0;border:0;border-radius:50%;background:inherit;color:var(--muted);font-size:17px;line-height:1;opacity:0}
 .message:hover .message-more,.message-more:focus-visible{opacity:1}
-.message.swiping{transition:none}.message.swiping::before{content:"↩";position:absolute;right:calc(100% + 10px);top:50%;transform:translateY(-50%);color:var(--muted);font-size:19px}.message.swiped::before{color:var(--accent-strong);font-weight:800}
+.message.swiping{transition:none}.message.swiping::before{content:"";width:22px;height:22px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M232,200a8,8,0,0,1-16,0,88.1,88.1,0,0,0-88-88H51.31l34.35,34.34a8,8,0,0,1-11.32,11.32l-48-48a8,8,0,0,1,0-11.32l48-48A8,8,0,0,1,85.66,61.66L51.31,96H128A104.11,104.11,0,0,1,232,200Z'/%3E%3C/svg%3E") center/contain no-repeat;position:absolute;right:calc(100% + 10px);top:50%;transform:translateY(-50%);color:var(--muted);font-size:19px}.message.swiped::before{color:var(--accent-strong);font-weight:800}
 .message-menu{position:fixed;margin:0;padding:6px;border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--ink);box-shadow:0 14px 44px #0004;min-width:190px;max-width:calc(100vw - 16px)}
 .message-menu::backdrop{background:#0003}
 .message-menu>button{display:block;width:100%;padding:11px 14px;border:0;border-radius:10px;background:none;color:inherit;text-align:left;font-size:15px}.message-menu>button:hover{background:var(--surface-soft)}.message-menu>.menu-danger{color:#c43a48}
 .message-menu-reactions{display:flex;gap:2px;padding:2px 2px 6px;border-bottom:1px solid var(--border);margin-bottom:4px}.message-menu-reactions .reaction-option{width:42px;height:42px;padding:0;border:0;border-radius:50%;background:none;font-size:23px}.message-menu-reactions .reaction-option:hover,.message-menu-reactions .mine{background:var(--bubble)}
 .composer{padding:6px 12px max(6px,env(safe-area-inset-bottom));gap:6px}.composer input[aria-label="Message"]{height:40px;padding:0 15px}
-.composer .attach-button,.composer .record-button,.composer .send-button{width:40px;height:40px;min-width:40px;padding:0;flex:none;border-radius:50%}.composer .send-button{font-size:17px}
+
 .composer .expiry-select{width:44px;height:40px;padding:0;border:0;background:none;text-align:center}
 .composer:has(input[aria-label="Message"]:placeholder-shown) .send-button,.composer:has(input[aria-label="Message"]:not(:placeholder-shown)) .record-button{display:none}
 @media(pointer:coarse){.message{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}.message-more{opacity:.55}.message{padding-right:24px}.message .sender{padding-right:0}}
@@ -237,3 +237,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .call-again{border:0;border-radius:12px;padding:5px 12px;background:var(--bubble);color:var(--accent-strong);font-size:12px;font-weight:700}
 .call-people{max-height:44vh;overflow:auto;margin:6px 0 12px}.call-person{display:flex;align-items:center;gap:12px;padding:9px 4px;border-bottom:1px solid var(--border);cursor:pointer}.call-person[hidden]{display:none}.call-person input{width:20px;height:20px;flex:none;accent-color:var(--accent-strong)}
 .call-search{width:100%;border:1px solid var(--border);border-radius:18px;padding:9px 14px;background:var(--surface-soft);color:var(--ink)}
+/* Icon sizes: one set for the whole app, adjusted per screen. */
+:root{--icon:24px;--icon-small:16px;--icon-call:28px;--tap:42px}
+@media(max-width:700px){:root{--icon:23px;--tap:40px}}
+@media(max-width:360px){:root{--icon:21px;--icon-call:25px;--tap:36px}}
+@media(min-width:1600px){:root{--icon:26px;--icon-small:17px;--icon-call:30px;--tap:46px}}
+.icon{display:inline-block;flex:none;width:1.2em;height:1.2em;vertical-align:-.22em;pointer-events:none}.with-icon>.icon{margin-right:.45em}
+.nav-icon .icon,.toolbar-call .icon,.room-menu summary .icon,.icon-button .icon,.dialog-close .icon,.attach-button .icon,.record-button .icon,.send-button .icon,.call-icon-button .icon,.back-button .icon,.activity-icon .icon{display:block;width:var(--icon);height:var(--icon)}
+.toolbar-call,.room-menu summary,.room-actions .icon-button,.attach-button,.record-button,.composer .send-button,.call-icon-button,.activity-icon{width:var(--tap);height:var(--tap);min-width:0;min-height:0;padding:0;border-radius:50%;flex:none}
+.room-actions .icon-button{background:none;color:var(--accent-strong)}.room-actions .icon-button:hover{background:var(--bubble)}
+.icon-button,.send-button,.record-button,.composer .send-button{display:grid;place-items:center}
+.call-control-icon .icon{display:block;width:var(--icon-call);height:var(--icon-call)}.welcome-icon .icon{width:38px;height:38px}
+.message-more .icon{display:block;margin:auto;width:20px;height:20px}
+.room-menu-items .with-icon,.message-menu>button{display:flex;align-items:center;gap:12px}.room-menu-items .icon,.message-menu>button .icon{width:21px;height:21px;margin:0;opacity:.8}
+.settings-card h2 .icon{color:var(--accent-strong)}.delivery-status .icon,.star-mark .icon,.room-pin .icon,.room-heading-text .icon{width:var(--icon-small);height:var(--icon-small)}.delivery-status .icon{margin:0}.room-pin .icon{color:var(--accent-strong)}.room-heading-text small .icon{width:13px;height:13px;margin-right:4px;vertical-align:-2px}
+.expiry{display:flex;align-items:center;flex:none;color:var(--accent-strong)}.expiry .icon{width:21px;height:21px}
+.call-dialog .call-control:has(.call-control-icon),.call-dialog .hangup-button{display:flex;flex-direction:column;align-items:center;gap:7px;width:72px;min-height:0;padding:0;background:none;border-radius:0;font-size:12px;line-height:1.1}
+.call-dialog .call-control[hidden]{display:none}.call-dialog .call-control-icon{display:grid;place-items:center;width:58px;height:58px;margin:0;border-radius:50%;background:#3b393b}.call-dialog .call-control:hover .call-control-icon{background:#514d51}.call-dialog .hangup-button .call-control-icon{background:#d54250}
+@media(max-width:700px){.call-dialog .call-control:has(.call-control-icon),.call-dialog .hangup-button{width:clamp(48px,13vw,62px);font-size:11px}.call-dialog .call-control-icon{width:clamp(46px,12vw,58px);height:clamp(46px,12vw,58px)}}

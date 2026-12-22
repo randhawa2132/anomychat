@@ -98,7 +98,9 @@ export function groupCalls(calls: CallRecord[]): CallRecord[][] {
 export function dayName(at: number, now = Date.now()): string {
   const day = new Date(at).toDateString();
   if (day === new Date(now).toDateString()) return "Today";
-  if (day === new Date(now - 24 * 3_600_000).toDateString()) return "Yesterday";
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day === yesterday.toDateString()) return "Yesterday";
   return new Date(at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
 }
 

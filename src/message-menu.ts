@@ -1,6 +1,8 @@
 // The menu for one message, and the touch gestures that open it or start a reply.
 
-export type MenuItem = { label: string; run: () => void; danger?: boolean };
+import { icon, type IconName } from "./icons.ts";
+
+export type MenuItem = { icon: IconName; label: string; run: () => void; danger?: boolean };
 export type MenuReaction = { key: string; mine: boolean; run: () => void };
 
 const holdMs = 450;
@@ -27,7 +29,7 @@ export function openMessageMenu(anchor: HTMLElement, reactions: MenuReaction[], 
     for (const { key, mine, run } of reactions) add(row, `reaction-option${mine ? " mine" : ""}`, key, run).ariaLabel = `React ${key}`;
     menu.append(row);
   }
-  for (const { label, run, danger } of items) add(menu, danger ? "menu-danger" : "", label, run);
+  for (const item of items) add(menu, item.danger ? "menu-danger" : "", item.label, item.run).prepend(icon(item.icon));
   // The tap that ends a long press must not close the menu it opened.
   menu.addEventListener("click", (event) => { if (event.target === menu && Date.now() - openedAt > 400) menu.close(); });
   menu.addEventListener("contextmenu", (event) => event.preventDefault());
