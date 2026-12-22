@@ -166,11 +166,14 @@ const server = createServer(async (request, response) => {
         const item = subscriptions[device.pushkey];
         if (!item || (item.kind === "fcm" ? device.app_id !== "org.anomychat.android" : !appIds.includes(device.app_id)) || !equalSecret(device.data?.gateway_token, item.token)) { rejected.push(device.pushkey); continue; }
         if (!notification.event_id) continue;
+        // Room IDs are opaque; message content never reaches the gateway (event_id_only).
+        const roomId = typeof notification.room_id === "string" && /^![A-Za-z0-9._~:=-]{1,255}$/.test(notification.room_id) ? notification.room_id : undefined;
         const duplicateKey = `${device.pushkey}:${notification.event_id}`;
         if (recentEvents.has(duplicateKey)) continue;
         try {
-          if (item.kind === "fcm") await sendFcm(item.registrationToken);
-          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New activity", body: "Open the app to view your encrypted messages.", url: "/" }), { TTL: 3600, urgency: "normal" });
+          if (item.kind === "fcm") await sendFcm(item.registrationToken, false, roomId);
+          // urgency "high" lets phones in battery saver deliver at once (calls ring through the same path).
+          else await webpush.sendNotification(item.subscription, JSON.stringify({ title: "New activity", body: "Open the app to view your encrypted messages.", roomId, url: roomId ? `/?room=${encodeURIComponent(roomId)}` : "/" }), { TTL: 3600, urgency: "high" });
           recentEvents.set(duplicateKey, Date.now());
         } catch (error) {
           if (error.statusCode === 404 || error.statusCode === 410 || error.code === "messaging/registration-token-not-registered") { delete subscriptions[device.pushkey]; rejected.push(device.pushkey); await save(); }

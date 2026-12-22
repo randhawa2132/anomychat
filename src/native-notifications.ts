@@ -81,3 +81,12 @@ export async function sendNativePushTest(client: MatrixClient, userId: string): 
   if (!pushKey || !accessToken) throw new Error("Enable Android background alerts first.");
   await pushJson(await fetch(endpoint(client, "/_push/v1/test"), { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ pushKey }) }));
 }
+
+/** Calls back with the room of an Android alert the user tapped. */
+export function onNativeAlertOpened(open: (roomId: string) => void): void {
+  if (!nativePushAvailable()) return;
+  void PushNotifications.addListener("pushNotificationActionPerformed", (action) => {
+    const roomId = (action.notification.data as { roomId?: unknown } | undefined)?.roomId;
+    if (typeof roomId === "string" && roomId.startsWith("!")) open(roomId);
+  });
+}

@@ -120,6 +120,9 @@ services:
   turn:
     image: coturn/coturn:4.18.0-r0
     profiles: [turn]
+    # The config holds the TURN secret and stays 0600: run as its owner, or coturn falls back
+    # to built-in defaults (no auth, no private-address block: an open relay).
+    user: ${HOST_UID:?Run setup.sh first}:${HOST_GID:?Run setup.sh first}
     restart: unless-stopped
     network_mode: host
     volumes:

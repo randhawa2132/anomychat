@@ -1,5 +1,5 @@
 import * as sdk from "matrix-js-sdk";
-import { ClientEvent, EventStatus, MatrixEventEvent, PushRuleActionName, RoomEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
+import { ClientEvent, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActionName, RoomEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 // The SDK does not re-export its crypto, WebRTC or message-content types from the
 // package root, so those paths stay deep. matrix-js-sdk is pinned to an exact
 // version in package.json because these are internal paths.
@@ -12,8 +12,8 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor } from "@capacitor/core";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
 import { decryptMedia, encryptMedia, sameOriginMediaUrl, type EncryptedMedia } from "./media";
-import { disableWebPush, enableWebPush, sendWebPushTest, webPushAvailable, webPushEnabled } from "./notifications";
-import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, sendNativePushTest } from "./native-notifications";
+import { disableWebPush, enableWebPush, refreshWebPush, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
+import { disableNativePush, enableNativePush, nativePushAvailable, nativePushEnabled, onNativeAlertOpened, sendNativePushTest } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
 import "./style.css";
@@ -55,6 +55,8 @@ document.addEventListener("keydown", primeRingtone, { once: true, capture: true 
 
 let client: MatrixClient | null = null;
 let activeRoomId: string | null = null;
+/** Set by a password sign-in so the recovery prompt opens once, not on every reload. */
+let offerRecoveryAfterLogin = false;
 let activeSection: "chats" | "notifications" | "calls" | "settings" = "chats";
 let currentSession: SavedSession | null = null;
 let brandName = "Messenger";
@@ -740,8 +742,14 @@ function renderLogin(): void {
       };
       const password = passInput.value;
       passInput.value = "";
-      await connect(session);
+      try { await connect(session); }
+      catch (error) {
+        // The server already created a device: revoke it instead of leaving it behind.
+        await loginClient.logout(true).catch(() => {});
+        throw error;
+      }
       saveSession(session);
+      offerRecoveryAfterLogin = true;
       await ensureCrossSigning(client!, session.userId, { password });
     } catch (error) {
       setStatus(`Sign-in failed: ${loginErrorMessage(error)}`);
@@ -803,7 +811,7 @@ async function connect(session: SavedSession): Promise<void> {
   next.on(ClientEvent.Sync, (state) => {
     if (state === "ERROR") setStatus("Connection interrupted. Retrying…");
     else if (state === "PREPARED" || state === "SYNCING") setStatus("Connected");
-    if (state === "PREPARED") { readyForAlerts = true; renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
+    if (state === "PREPARED") { readyForAlerts = true; scheduleTrustRefresh(1500); if (pendingAlertRoom) openAlertRoom(pendingAlertRoom); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -828,7 +836,19 @@ async function connect(session: SavedSession): Promise<void> {
   next.on(RoomEvent.LocalEchoUpdated, renderFromSync);
   next.on(RoomEvent.Name, renderFromSync);
   next.on(RoomEvent.MyMembership, renderFromSync);
-  next.on(RoomEvent.Redaction, () => { clearMediaUrls(); renderFromSync(); });
+  next.on(RoomEvent.Redaction, (redaction) => {
+    // Only the redacted message's attachment goes: clearing every decrypted file
+    // stopped voice messages mid-play and closed open attachments on each expiry sweep.
+    const redacted = redaction.event.redacts ?? (redaction.getContent() as { redacts?: unknown }).redacts;
+    if (typeof redacted === "string") { pinnedMedia.delete(redacted); releaseMedia(redacted); loadingPictures.delete(redacted); }
+    renderFromSync();
+  });
+  // Password change, admin reset or remote sign-out revokes this token. Without this
+  // the app kept showing stale chats and never returned to the sign-in screen.
+  next.on(HttpApiEvent.SessionLoggedOut, () => {
+    if (client !== next) return;
+    void signOut({ revoked: true }).then(() => setStatus("This device was signed out (password changed or removed by an administrator). Sign in again."));
+  });
   next.on(UserEvent.Presence, (_event, user) => {
     presenceCache.set(user.userId, { presence: user.presence, lastSeen: user.currentlyActive ? Date.now() : user.getLastActiveTs() || undefined });
     renderFromSync();
@@ -839,7 +859,7 @@ async function connect(session: SavedSession): Promise<void> {
     verificationDialog(request, "Device verification requested");
   });
   for (const event of [CryptoEvent.DevicesUpdated, CryptoEvent.UserTrustStatusChanged, CryptoEvent.KeysChanged] as const) {
-    next.on(event, () => { if (client === next && activeRoomId) void refreshRoomTrust(activeRoomId); });
+    next.on(event, () => { if (client === next) scheduleTrustRefresh(); });
   }
   next.on(CallEventHandlerEvent.Incoming, (call) => {
     if (client !== next) return;
@@ -851,6 +871,7 @@ async function connect(session: SavedSession): Promise<void> {
   });
   await next.startClient({ initialSyncLimit: 30 });
   renderApp();
+  void refreshWebPush(next, session.userId, brandName).catch((error) => setStatus(`Background alerts need attention: ${errorMessage(error)}`));
   if (nativePushAvailable() && nativePushEnabled(session.userId)) void enableNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
   void refreshRecoveryState(next);
 }
@@ -868,6 +889,12 @@ async function refreshRecoveryState(target: MatrixClient): Promise<void> {
     if (client !== target) return;
     recoveryState = storageKey && backup ? localBackupKey && activeBackupVersion === backup.version ? "ready" : "restore" : "setup";
     renderApp();
+    if (offerRecoveryAfterLogin && !document.querySelector("dialog[open]")) {
+      offerRecoveryAfterLogin = false;
+      // A new sign-in cannot read earlier messages until the backup is unlocked: ask now.
+      if (recoveryState === "restore") requestRecoveryKey(true);
+      else if (recoveryState === "setup") recoverySetupOptions(true);
+    }
   } catch (error) {
     if (client === target) setStatus(`Recovery status unavailable: ${errorMessage(error)}`);
   }
@@ -1058,9 +1085,33 @@ async function ensureCrossSigning(target: MatrixClient, userId: string, options:
   }
 }
 
+/** The member's display name in this room, falling back to the Matrix ID. */
+function senderName(room: Room | null | undefined, userId: string | undefined): string {
+  if (!userId) return "Unknown";
+  return room?.getMember(userId)?.name || userId;
+}
+
 function trustLabel(verified: boolean, own: boolean): string {
   if (verified) return "✓ Verified";
   return own ? "⚠ Unverified — verify it or sign it out" : "⚠ Unverified";
+}
+
+let trustRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Re-checks device trust for every encrypted room shortly after any key or
+ * verification change. Before, only the open room was re-checked, so other
+ * rooms (and the other person's screen) showed stale shields for minutes.
+ */
+function scheduleTrustRefresh(delay = 400): void {
+  if (trustRefreshTimer) clearTimeout(trustRefreshTimer);
+  trustRefreshTimer = setTimeout(() => {
+    trustRefreshTimer = null;
+    const target = client;
+    if (!target) return;
+    const rooms = target.getRooms().filter((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent());
+    rooms.sort((a, b) => (a.roomId === activeRoomId ? -1 : b.roomId === activeRoomId ? 1 : 0));
+    void (async () => { for (const room of rooms.slice(0, 60)) { if (client !== target) return; await refreshRoomTrust(room.roomId); } })();
+  }, delay);
 }
 
 /** Records which members of a room still have unverified devices. */
@@ -1081,8 +1132,9 @@ async function refreshRoomTrust(roomId: string): Promise<void> {
       }
     }
     if (client !== target) return;
+    const before = unverifiedMembers.get(roomId)?.join() ?? null;
     unverifiedMembers.set(roomId, unverified);
-    if (activeRoomId === roomId) renderApp();
+    if (before !== unverified.join()) renderFromSync();
   } catch { /* Device lists can be unavailable while offline. */ }
 }
 
@@ -1141,7 +1193,9 @@ function verificationDialog(request: VerificationRequest, title: string): void {
       feedback.textContent = "Verified. Both devices now trust each other.";
       codes.replaceChildren();
       actions.replaceChildren(close);
-      if (activeRoomId) void refreshRoomTrust(activeRoomId);
+      // Show the new shields right away, here and (via its trust event) on the other side.
+      scheduleTrustRefresh(0);
+      setTimeout(() => scheduleTrustRefresh(0), 3000);
     }).catch((error: unknown) => {
       feedback.textContent = `Verification failed: ${errorMessage(error)}`;
       codes.replaceChildren();
@@ -1697,8 +1751,9 @@ function showRecoveryKey(key: string, note: string, phrase?: string): void {
   dialog.append(value, copy, done);
 }
 
-function recoverySetupOptions(): void {
-  const dialog = recoveryDialog("Set up encrypted recovery");
+function recoverySetupOptions(afterLogin = false): void {
+  const dialog = recoveryDialog(afterLogin ? "Protect your messages" : "Set up encrypted recovery");
+  if (afterLogin) dialog.append(element("p", "", "Set up recovery once, and you can read all your earlier messages after signing in on a new phone or after signing out."));
   dialog.append(element("p", "", "Choose a random Matrix recovery key or a 20-character phrase. A predictable phrase can make your backup easier to guess."));
   const random = element("button", "primary", "Use random recovery key");
   random.type = "button";
@@ -1765,12 +1820,14 @@ async function setupRecovery(passphrase?: string): Promise<void> {
   }
 }
 
-function requestRecoveryKey(): void {
+function requestRecoveryKey(afterLogin = false): void {
   const target = client;
   const crypto = target?.getCrypto();
   if (!target || !crypto) return;
-  const dialog = recoveryDialog("Restore encrypted messages");
-  dialog.append(element("p", "", "Enter your Matrix recovery key or, if you set one up, your 20-character phrase. It stays in memory only during this restore."));
+  const dialog = recoveryDialog(afterLogin ? "Unlock your earlier messages" : "Restore encrypted messages");
+  dialog.append(element("p", "", afterLogin
+    ? "Welcome back. Enter your recovery key or 20-character phrase to read messages from before this sign-in. You can also skip and do it later in Settings, or verify this device from another one you are signed in on."
+    : "Enter your Matrix recovery key or, if you set one up, your 20-character phrase. It stays in memory only during this restore."));
   const form = element("form", "recovery-form");
   const input = element("input");
   input.type = "password";
@@ -1790,7 +1847,10 @@ function requestRecoveryKey(): void {
     try {
       const stored = await target.secretStorage.getKey();
       if (!stored) throw new Error("No recovery backup exists for this account.");
-      const entered = input.value.trim();
+      // Accept a pasted key with spaces or line breaks, and a phrase with stray spaces.
+      const raw = input.value.trim();
+      const compact = raw.replace(/\s+/g, "");
+      const entered = /^[A-Za-z0-9_-]{20}$/.test(compact) ? compact : raw;
       input.value = "";
       const passphrase = stored[1].passphrase;
       const key = /^[A-Za-z0-9_-]{20}$/.test(entered) && passphrase?.algorithm === "m.pbkdf2"
@@ -1819,18 +1879,39 @@ function requestRecoveryKey(): void {
     }
   });
   dialog.append(form);
+  if (afterLogin) {
+    const later = element("button", "text-button", "Later");
+    later.type = "button";
+    later.addEventListener("click", () => dialog.close());
+    dialog.append(later);
+  }
   input.focus();
 }
 
-async function signOut(): Promise<void> {
+/** Signing out deletes this device's keys: warn first when nothing can bring old messages back. */
+async function confirmSignOut(): Promise<void> {
+  if (recoveryState === "setup") {
+    const setUp = await confirmAction("Save your messages first?",
+      "Recovery is not set up. After signing out, this account cannot read its earlier encrypted messages on any new sign-in. Set up a recovery key now — it takes a few seconds.",
+      "Set up recovery");
+    if (setUp) { recoverySetupOptions(); return; }
+    if (!await confirmAction("Sign out without recovery?", "Earlier encrypted messages will not be readable after you sign in again.", "Sign out anyway")) return;
+  } else if (recoveryState === "restore") {
+    if (!await confirmAction("Sign out?", "This device has not unlocked your key backup. Messages it received are still backed up only if another device backed them up. Make sure you still have your recovery key.", "Sign out")) return;
+  }
+  await signOut();
+}
+
+async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
   stopRingtone();
   const old = client;
+  const oldSession = currentSession;
   const owner = currentSession?.userId;
   if (old && owner && webPushEnabled(owner)) {
-    try { await disableWebPush(old, owner); }
+    try { if (options.revoked) await unsubscribeLocalWebPush(owner); else await disableWebPush(old, owner); }
     catch { /* The local push subscription is also removed by disableWebPush. */ }
   }
-  if (old && owner && nativePushEnabled(owner)) {
+  if (old && owner && nativePushEnabled(owner) && !options.revoked) {
     try { await disableNativePush(old, owner); }
     catch { /* A failed removal can be retried from Android settings. */ }
   }
@@ -1865,9 +1946,26 @@ async function signOut(): Promise<void> {
   unverifiedMembers.clear();
   localStorage.removeItem(sessionKey);
   old?.stopClient();
-  try { await old?.logout(); } catch { /* Local sign-out still succeeds offline. */ }
-  setStatus("");
+  let revokeFailed = false;
+  if (!options.revoked) {
+    try { await old?.logout(true); } catch { revokeFailed = true; }
+  }
+  // Delete this device's Olm/Megolm keys and cached rooms so nothing readable
+  // stays in the browser or app after sign-out.
+  try { await old?.clearStores({ cryptoDatabasePrefix: oldSession?.cryptoStorePrefix ?? "matrix-js-sdk" }); }
+  catch (error) { console.warn("Could not clear the local encrypted store", error); }
+  if (owner) forgetLocalUserData(owner);
+  setStatus(revokeFailed ? "Signed out on this device. The server could not be reached, so ask an administrator to remove this device if it was lost." : "");
   renderLogin();
+}
+
+/** Removes per-account keys (viewed-once, expiry, clear times, alert state) for a signed-out user. */
+function forgetLocalUserData(userId: string): void {
+  const prefix = storageKey("");
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(prefix) && key.includes(`:${userId}`)) localStorage.removeItem(key);
+  }
 }
 
 type ActivityNotification = { roomId: string; title: string; detail: string; timestamp: number };
@@ -1957,12 +2055,12 @@ function renderApp(): void {
   topBar.append(brand, user);
   const logout = element("button", "text-button", "Sign out");
   logout.type = "button";
-  logout.addEventListener("click", () => void signOut());
+  logout.addEventListener("click", () => void confirmSignOut());
   const recovery = element("button", "recovery-button", recoveryState === "setup" ? "Set up recovery key" : recoveryState === "restore" ? "Restore messages and profile photo" : recoveryState === "ready" ? "✓ Key backup enabled" : "Checking key backup…");
   recovery.type = "button";
   recovery.disabled = recoveryState === "checking" || recoveryState === "ready";
-  if (recoveryState === "setup") recovery.addEventListener("click", recoverySetupOptions);
-  if (recoveryState === "restore") recovery.addEventListener("click", requestRecoveryKey);
+  if (recoveryState === "setup") recovery.addEventListener("click", () => recoverySetupOptions());
+  if (recoveryState === "restore") recovery.addEventListener("click", () => requestRecoveryKey());
   const alerts = element("button", "recovery-button", "Alerts while app is open: off");
   alerts.type = "button";
   if ("Notification" in window) {
@@ -2371,7 +2469,7 @@ function renderApp(): void {
         timeline.append(earlier);
       }
       const callEvents = new Set(["m.call.invite", "m.call.hangup", "m.call.reject"]);
-      const messages = room.getLiveTimeline().getEvents().filter((event) => event.getTs() > clearedAt && !event.isRedacted() && event.isEncrypted() && (event.getType() === "m.room.message" || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
+      const messages = room.getLiveTimeline().getEvents().filter((event) => event.getTs() > clearedAt && !event.isRedacted() && event.isEncrypted() && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
       for (const event of messages) {
         if (callEvents.has(event.getType())) {
           const content = event.getContent();
@@ -2379,7 +2477,7 @@ function renderApp(): void {
           const kind = /^m=video\s+(?!0(?:\s|$))/m.test(sdp) ? "Video" : "Voice";
           const action = event.getType() === "m.call.invite" ? `${kind} call placed` : event.getType() === "m.call.reject" ? "Call declined" : "Call ended";
           const time = new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-          timeline.append(element("div", "call-entry", `${action} by ${event.getSender() || "Unknown"} · ${time}`));
+          timeline.append(element("div", "call-entry", `${action} by ${senderName(room, event.getSender())} · ${time}`));
           continue;
         }
         const own = event.getSender() === currentSession.userId;
@@ -2390,19 +2488,21 @@ function renderApp(): void {
           bubble.dataset.eventTs = String(event.getTs());
           if (previousRoomId === room.roomId && !previousMessageIds.has(eventId) && event.getTs() > previousLatestMessageTs) bubble.classList.add("message-enter");
         }
-        bubble.append(element("small", "sender", event.getSender() || "Unknown"));
+        const sender = element("small", "sender", senderName(room, event.getSender()));
+        sender.title = event.getSender() || "";
+        bubble.append(sender);
         const message = event.getContent();
         const pictureMarker = flag(message, "picture") as { kind?: string } | undefined;
         if (pictureMarker) {
-          timeline.append(element("div", "call-entry", `${pictureMarker.kind === "room" ? "Room" : "Profile"} picture updated by ${event.getSender() || "Unknown"}`));
+          timeline.append(element("div", "call-entry", `${pictureMarker.kind === "room" ? "Room" : "Profile"} picture updated by ${senderName(room, event.getSender())}`));
           continue;
         }
         if (flag(message, "screenshot") === true) {
-          timeline.append(element("div", "call-entry", `${event.getSender() || "Unknown"} took a screenshot · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
+          timeline.append(element("div", "call-entry", `${senderName(room, event.getSender())} took a screenshot · ${new Date(event.getTs()).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`));
           continue;
         }
         if (flag(message, "view_once_receipt")) {
-          timeline.append(element("div", "call-entry", `View-once attachment opened by ${event.getSender() || "Unknown"}`));
+          timeline.append(element("div", "call-entry", `View-once attachment opened by ${senderName(room, event.getSender())}`));
           continue;
         }
         const body = typeof message.body === "string" ? message.body : "Attachment";
@@ -2461,6 +2561,15 @@ function renderApp(): void {
           const delivery = element("span", "delivery-status", failed ? "! Not sent" : pending ? "◷ Sending" : readCount ? `✓✓ Read${room.getJoinedMemberCount() > 2 ? ` by ${readCount}` : ""}` : "✓ Sent");
           delivery.title = failed ? "Message was not delivered" : pending ? "Sending message" : readCount ? "Read receipt received" : "Delivered to server; recipient delivery is unknown";
           meta.append(delivery);
+          if (event.status === EventStatus.NOT_SENT) {
+            // A failed send used to sit there forever: let the sender retry or drop it.
+            const retry = element("button", "message-action", "Retry");
+            const discard = element("button", "message-action", "Discard");
+            retry.type = discard.type = "button";
+            retry.addEventListener("click", () => { retry.disabled = true; void client?.resendEvent(event, room).catch((error) => { setStatus(`Still not sent: ${errorMessage(error)}`); retry.disabled = false; }); });
+            discard.addEventListener("click", () => { client?.cancelPendingEvent(event); renderApp(); });
+            meta.append(retry, discard);
+          }
           const info = element("button", "message-action", "Info");
           info.type = "button";
           info.ariaLabel = "Message delivery and read details";
@@ -2780,11 +2889,12 @@ async function recordVoiceMessage(roomId: string): Promise<void> {
     else send.disabled = false;
   });
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     if (!dialog.open || !client?.getRoom(roomId)?.hasEncryptionStateEvent()) { stream.getTracks().forEach((track) => track.stop()); return; }
     activeVoiceStream = stream;
     const format = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find((type) => MediaRecorder.isTypeSupported(type));
-    const recorder = new MediaRecorder(stream, format ? { mimeType: format } : undefined);
+    // 32 kbps mono Opus is clear for speech and keeps a minute under 250 KB.
+    const recorder = new MediaRecorder(stream, { ...(format ? { mimeType: format } : {}), audioBitsPerSecond: 32000 });
     activeVoiceRecorder = recorder;
     const chunks: Blob[] = [];
     let bytes = 0;
@@ -2906,6 +3016,28 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
   } catch (error) { setStatus(`Could not open once: ${errorMessage(error)}`); }
   finally { openingOnce.delete(eventId); }
 }
+
+// Tapped alerts open their room: ?room= on a cold start, a service-worker message
+// when the app is already open, or the Android notification action.
+let pendingAlertRoom: string | null = new URLSearchParams(location.search).get("room");
+if (pendingAlertRoom) history.replaceState(null, "", location.pathname);
+function openAlertRoom(roomId: string): void {
+  if (!roomId.startsWith("!")) return;
+  const room = client?.getRoom(roomId);
+  if (!room || room.getMyMembership() !== "join") { pendingAlertRoom = roomId; return; }
+  pendingAlertRoom = null;
+  activeSection = "chats";
+  activeRoomId = roomId;
+  markRoomRead(roomId);
+  renderApp();
+  void refreshRoomPresence(roomId);
+  void refreshRoomTrust(roomId);
+}
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  const data = event.data as { type?: string; roomId?: unknown } | null;
+  if (data?.type === "open-room" && typeof data.roomId === "string") openAlertRoom(data.roomId);
+});
+onNativeAlertOpened(openAlertRoom);
 
 const saved = loadSession();
 if (saved) {

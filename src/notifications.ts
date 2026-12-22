@@ -46,17 +46,31 @@ export async function sendWebPushTest(client: MatrixClient, userId: string): Pro
   }
 }
 
-export async function enableWebPush(client: MatrixClient, userId: string, appName: string): Promise<void> {
+function sameKey(current: ArrayBuffer | null | undefined, expected: Uint8Array): boolean {
+  if (!current) return false;
+  const bytes = new Uint8Array(current);
+  return bytes.length === expected.length && bytes.every((value, index) => value === expected[index]);
+}
+
+export async function enableWebPush(client: MatrixClient, userId: string, appName: string, silent = false): Promise<void> {
   if (!webPushAvailable()) throw new Error("Background push needs a secure browser and service workers.");
   const accessToken = client.getAccessToken();
   if (!accessToken) throw new Error("Sign in before enabling push alerts.");
-  const permission = await Notification.requestPermission();
+  // A silent refresh must never prompt: it only runs when permission was already granted.
+  const permission = silent ? Notification.permission : await Notification.requestPermission();
   if (permission !== "granted") throw new Error("Allow notifications in the browser to enable background alerts.");
   const keyResponse = await fetch("/_push/v1/public-key", { cache: "no-store" });
   const { publicKey } = await pushJson<{ publicKey: string }>(keyResponse, "Push key");
   await navigator.serviceWorker.register("/push-sw.js");
   const registration = await navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: applicationServerKey(publicKey) });
+  const serverKey = applicationServerKey(publicKey);
+  let subscription = await registration.pushManager.getSubscription();
+  // A subscription made for an older gateway key can never be delivered to: replace it.
+  if (subscription && !sameKey(subscription.options.applicationServerKey, serverKey)) {
+    await subscription.unsubscribe().catch(() => false);
+    subscription = null;
+  }
+  subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey });
   const response = await fetch("/_push/v1/subscriptions", {
     method: "POST",
     headers: { "Authorization": `Bearer ${accessToken}`, "Content-Type": "application/json" },
@@ -69,7 +83,30 @@ export async function enableWebPush(client: MatrixClient, userId: string, appNam
     await fetch(`/_push/v1/subscriptions/${encodeURIComponent(pushKey)}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
     throw error;
   }
+  const previous = localStorage.getItem(keyName(userId));
   localStorage.setItem(keyName(userId), pushKey);
+  // The browser rotated its subscription: drop the pusher that pointed at the old one.
+  if (previous && previous !== pushKey) {
+    await client.removePusher(previous, appId).catch(() => {});
+    await fetch(`/_push/v1/subscriptions/${encodeURIComponent(previous)}`, { method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => {});
+  }
+}
+
+/**
+ * Re-registers this browser on every start. Browsers rotate push subscriptions
+ * (and the gateway key can change); without this, alerts silently stopped.
+ */
+export async function refreshWebPush(client: MatrixClient, userId: string, appName: string): Promise<void> {
+  if (!webPushEnabled(userId) || !webPushAvailable() || Notification.permission !== "granted") return;
+  await enableWebPush(client, userId, appName, true);
+}
+
+/** Local-only cleanup for a session the server already revoked (its pusher is gone with it). */
+export async function unsubscribeLocalWebPush(userId: string): Promise<void> {
+  localStorage.removeItem(keyName(userId));
+  if (!("serviceWorker" in navigator)) return;
+  const registration = await navigator.serviceWorker.getRegistration("/push-sw.js");
+  await (await registration?.pushManager.getSubscription())?.unsubscribe();
 }
 
 export async function disableWebPush(client: MatrixClient, userId: string): Promise<void> {
