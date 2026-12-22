@@ -83,13 +83,12 @@ root.addEventListener("focusout", (event) => {
 }, true);
 function renderFromSync(): void {
   if (activeSection === "settings" || sdkRenderQueued) return;
-  if (document.activeElement?.getAttribute("aria-label") === "Message") { sdkRenderPending = true; return; }
   sdkRenderQueued = true;
   requestAnimationFrame(() => {
     sdkRenderQueued = false;
     if (activeSection === "settings") return;
-    if (document.activeElement?.getAttribute("aria-label") === "Message") sdkRenderPending = true;
-    else { sdkRenderPending = false; renderApp(); }
+    sdkRenderPending = false;
+    renderApp();
   });
 }
 let displayNameDraft: string | null = null;
@@ -2005,7 +2004,11 @@ function renderApp(): void {
   const previousLatestMessageTs = Math.max(0, ...previousMessages.map((item) => Number(item.dataset.eventTs) || 0));
   const previousDistanceFromBottom = previousTimeline ? previousTimeline.scrollHeight - previousTimeline.scrollTop - previousTimeline.clientHeight : 0;
   const wasComposing = document.activeElement?.getAttribute("aria-label") === "Message";
-  root!.replaceChildren();
+  // While typing, keep the live composer element (focus, cursor, IME, keyboard) and
+  // swap everything around it. Before, all updates paused until the input lost focus.
+  const liveComposer = wasComposing ? root!.querySelector<HTMLFormElement>(".composer") : null;
+  const keepComposer = Boolean(liveComposer && activeSection === "chats" && liveComposer.dataset.roomId === activeRoomId);
+  if (!keepComposer) root!.replaceChildren();
   const app = element("main", `app-shell section-${activeSection}${activeRoomId && activeSection === "chats" ? " has-room" : ""}`);
   const nav = element("nav", "app-nav");
   nav.ariaLabel = "Main navigation";
@@ -2604,6 +2607,7 @@ function renderApp(): void {
         content.append(element("div", "warning", "Only room moderators can post here."));
       } else {
       const form = element("form", "composer");
+      form.dataset.roomId = room.roomId;
       const expirySelect = element("select", "expiry-select");
       expirySelect.ariaLabel = "Disappearing messages timer";
       expirySelect.title = "New messages from you disappear after this time";
@@ -2685,13 +2689,27 @@ function renderApp(): void {
   const footer = element("div", "app-status", statusText || "Connecting…");
   footer.id = "status";
   app.append(nav, sidebar, content, footer);
-  root!.append(app);
+  const liveApp = keepComposer ? root!.querySelector<HTMLElement>(".app-shell") : null;
+  const liveContent = liveComposer?.parentElement;
+  if (keepComposer && liveApp && liveContent && liveContent.parentElement === liveApp) {
+    content.querySelector(".composer")?.remove();
+    liveApp.className = app.className;
+    for (const child of [...liveContent.children]) if (child !== liveComposer) child.remove();
+    liveContent.className = content.className;
+    liveComposer!.before(...content.children);
+    for (const child of [...liveApp.children]) if (child !== liveContent) child.remove();
+    liveApp.prepend(nav, sidebar);
+    liveApp.append(footer);
+  } else {
+    if (keepComposer) root!.replaceChildren();
+    root!.append(app);
+  }
   const timeline = root!.querySelector<HTMLElement>(".timeline");
   if (timeline) {
     const distance = previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
     timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - distance;
   }
-  if (wasComposing) root!.querySelector<HTMLInputElement>(".composer input")?.focus();
+  if (wasComposing && !keepComposer) root!.querySelector<HTMLInputElement>(".composer input")?.focus();
 }
 
 async function deleteMessage(roomId: string, eventId: string): Promise<void> {
