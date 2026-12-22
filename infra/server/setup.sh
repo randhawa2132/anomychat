@@ -69,7 +69,7 @@ federation_domain_whitelist: []
 max_upload_size: 110M
 # Inside Docker the push gateway URL resolves to Caddy on the private edge network;
 # Synapse blocks private addresses for push unless they are allowed here.
-ip_range_allowlist:
+ip_range_whitelist:
   - "$edge_subnet"
 # Strict per address, looser per account: otherwise anyone could lock a member out.
 rc_login:

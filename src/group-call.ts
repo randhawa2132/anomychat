@@ -17,6 +17,12 @@ export function groupCallState() {
 }
 
 let current: GroupCall | null = null;
+let closeCurrent: (() => void) | null = null;
+
+/** Leaves the call and turns the microphone and camera off, for example at sign-out. */
+export function leaveGroupCall(): void {
+  closeCurrent?.();
+}
 
 export function inGroupCall(): boolean {
   return current !== null;
@@ -115,6 +121,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   };
   const showError = (error: Error): void => { feedback.textContent = `Call error: ${error.message}`; };
   const end = (): void => {
+    if (closed) return;
     closed = true;
     call.off(GroupCallEvent.Error, showError);
     call.off(GroupCallEvent.UserMediaFeedsChanged, render);
@@ -123,9 +130,10 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
     call.off(GroupCallEvent.GroupCallStateChanged, render);
     if (call.state === GroupCallState.Entered) call.leave();
     for (const video of tiles.values()) video.srcObject = null;
-    if (current === call) current = null;
+    if (current === call) { current = null; closeCurrent = null; }
     dialog.remove();
   };
+  closeCurrent = end;
   call.on(GroupCallEvent.UserMediaFeedsChanged, render);
   call.on(GroupCallEvent.ParticipantsChanged, render);
   call.on(GroupCallEvent.LocalMuteStateChanged, render);

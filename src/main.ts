@@ -9,7 +9,7 @@ import { CryptoEvent, OnlySignedDevicesIsolationMode, VerificationPhase, Verific
 import { CallErrorCode, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
-import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallLive, groupCallState, inGroupCall, joinGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
+import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallLive, groupCallState, inGroupCall, joinGroupCall, leaveGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
 import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor } from "@capacitor/core";
 import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
@@ -1122,7 +1122,7 @@ function roomForm(): void {
     feedback.textContent = "Creating encrypted room…";
     try {
       const inviteeId = invitee.value.trim() ? matrixUserId(invitee.value, session.userId) : "";
-      if (inviteeId) await target.getProfileInfo(inviteeId);
+      const known = inviteeId ? await accountKnown(target, inviteeId) : true;
       const result = await target.createRoom({
         visibility: "private" as sdk.Visibility,
         preset: "private_chat" as sdk.Preset,
@@ -1138,7 +1138,7 @@ function roomForm(): void {
       if (client !== target) return;
       activeRoomId = result.room_id;
       dialog.close();
-      setStatus(named ? "Encrypted room created" : "Encrypted room created, but the name was not saved. Set it in Room details.");
+      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Encrypted room created, but the name was not saved. Set it in Room details.");
       renderApp();
     } catch (error) {
       feedback.textContent = `Could not create room: ${errorMessage(error)}`;
@@ -1147,6 +1147,16 @@ function roomForm(): void {
   });
   dialog.append(form);
   name.focus();
+}
+
+const unknownInvite = "Invitation sent. If they don't receive it, check the spelling of the username.";
+/** The server only confirms accounts you share a room with, so a refusal is not an error. */
+async function accountKnown(target: MatrixClient, userId: string): Promise<boolean> {
+  try { await target.getProfileInfo(userId); return true; }
+  catch (error) {
+    if ((error as { errcode?: string }).errcode === "M_FORBIDDEN") return false;
+    throw error;
+  }
 }
 
 function inviteForm(roomId: string): void {
@@ -1173,11 +1183,11 @@ function inviteForm(roomId: string): void {
     feedback.textContent = "Sending invitation…";
     try {
       const inviteeId = matrixUserId(input.value, session.userId);
-      await target.getProfileInfo(inviteeId);
+      const known = await accountKnown(target, inviteeId);
       await target.invite(roomId, inviteeId);
       if (client !== target) return;
       dialog.close();
-      setStatus("Invitation sent");
+      setStatus(known ? "Invitation sent" : unknownInvite);
     } catch (error) {
       feedback.textContent = `Could not invite: ${errorMessage(error)}`;
       submit.disabled = false;
@@ -2070,6 +2080,7 @@ async function confirmSignOut(): Promise<void> {
 
 async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
   stopRingtone();
+  leaveGroupCall();
   const old = client;
   const oldSession = currentSession;
   const owner = currentSession?.userId;

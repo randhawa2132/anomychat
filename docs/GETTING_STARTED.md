@@ -194,6 +194,6 @@ To update later, follow [Update code](DEPLOYMENT.md#update-code-without-overwrit
 | Site does not load anywhere | Check DNS, ports 80 and 443, and carrier-grade NAT (step 4) |
 | Certificate warning | Port 80 or DNS is not ready. See `docker compose logs caddy` |
 | `permission denied` from Docker | Log out and back in after step 5 |
-| `Pool overlaps` when starting | Another Docker network uses the same range. Change `EDGE_SUBNET` in `.env` and the matching `ip_range_allowlist` in `data/synapse/homeserver.yaml` |
+| `Pool overlaps` when starting | Another Docker network uses the same range. Change `EDGE_SUBNET` in `.env` and the matching `ip_range_whitelist` in `data/synapse/homeserver.yaml` |
 | Calls connect without sound | TURN ports are not open (steps 4, 8 and 10), or your public address changed |
 | A part keeps restarting | `docker compose ps`, then `docker compose logs NAME` |
