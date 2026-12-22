@@ -710,8 +710,10 @@ function alertsIcon(): SVGSVGElement {
   return icon;
 }
 
+let statusAt = 0;
 function setStatus(message: string): void {
   statusText = message;
+  statusAt = Date.now();
   const target = document.querySelector<HTMLElement>("#status");
   if (target) target.textContent = message;
 }
@@ -913,7 +915,8 @@ async function connect(session: SavedSession): Promise<void> {
   let readyForAlerts = false;
   next.on(ClientEvent.Sync, (state) => {
     if (state === "ERROR") setStatus("Connection interrupted. Retrying…");
-    else if (state === "PREPARED" || state === "SYNCING") setStatus("Connected");
+    // Every sync lands here, so leave other messages readable for a while.
+    else if ((state === "PREPARED" || state === "SYNCING") && (state === "PREPARED" || statusText.startsWith("Connection interrupted") || Date.now() - statusAt > 8000)) setStatus("Connected");
     if (state === "PREPARED") { readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); if (pendingAlertRoom) openAlertRoom(pendingAlertRoom); if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias); renderApp(); sweepExpiredMessages(); void loadSavedProfilePicture(next); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
@@ -980,7 +983,8 @@ async function connect(session: SavedSession): Promise<void> {
     renderFromSync();
   });
   next.on(CallEventHandlerEvent.Incoming, (call) => {
-    if (client !== next) return;
+    // The group call answers its own connections.
+    if (client !== next || call.groupCallId) return;
     if (activeCall || inGroupCall() || !next.getRoom(call.roomId)?.hasEncryptionStateEvent()) { call.reject(); return; }
     showCall(call, true);
     if (document.hidden && !webPushEnabled(session.userId) && localStorage.getItem(notificationsKey) === "on" && "Notification" in window && Notification.permission === "granted") {
@@ -1011,6 +1015,11 @@ function guardCallEvents(target: MatrixClient): void {
   handler.handleCallEvent = async (event) => {
     if (!event.isEncrypted() || event.isDecryptionFailure()) return;
     const roomId = event.getRoomId();
+    if (!roomId) {
+      // Group call setup must come from someone in that room.
+      const group = target.groupCallEventHandler?.getGroupCallById(event.getContent().conf_id);
+      if (group?.room.getMember(event.getSender() || "")?.membership !== "join") return;
+    }
     if (roomId && event.getType() === "m.call.invite" && target.getRoom(roomId)?.getJoinedMemberCount() !== 2) return;
     await handle(event);
   };
@@ -1232,7 +1241,11 @@ async function ensureCrossSigning(target: MatrixClient, userId: string, options:
 /** The member's display name in this room, falling back to the Matrix ID. */
 function senderName(room: Room | null | undefined, userId: string | undefined): string {
   if (!userId) return "Unknown";
-  return privatePersonName(userId) || room?.getMember(userId)?.name || userId;
+  const nameOf = (id: string) => privatePersonName(id) || room?.getMember(id)?.name || id;
+  const name = nameOf(userId);
+  // Two people with one name could be mistaken for each other.
+  const shared = room?.getJoinedMembers().some((member) => member.userId !== userId && nameOf(member.userId).toLocaleLowerCase() === name.toLocaleLowerCase());
+  return shared ? `${name} (${userId})` : name;
 }
 
 function trustLabel(verified: boolean, own: boolean): string {
@@ -2003,6 +2016,9 @@ function requestRecoveryKey(afterLogin = false): void {
       const entered = /^[A-Za-z0-9_-]{20}$/.test(compact) ? compact : raw;
       input.value = "";
       const passphrase = stored[1].passphrase;
+      // Without these the server could have replaced the key details with weaker ones.
+      if (!stored[1].mac || !stored[1].iv) throw new Error("The server's recovery details are incomplete.");
+      if (passphrase && passphrase.iterations < 100_000) throw new Error("The server's recovery details are too weak to trust.");
       const key = /^[A-Za-z0-9_-]{20}$/.test(entered) && passphrase?.algorithm === "m.pbkdf2"
         ? await deriveRecoveryKeyFromPassphrase(entered, passphrase.salt, passphrase.iterations, passphrase.bits)
         : decodeRecoveryKey(entered);

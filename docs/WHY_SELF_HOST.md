@@ -11,6 +11,33 @@ AnomyChat gives a closed group, such as a family, team, club, clinic or communit
 - **No adverts and no per-user fee.** You pay for the machine, internet and domain.
 - **Open source and open standard.** You can read the code, change it, and use the [Matrix protocol](https://spec.matrix.org/) without being tied to one company.
 
+## Who uses it, and for what
+
+### Personal
+
+| Who | How it helps |
+| --- | --- |
+| **Family** | One private place for photos, plans and calls. Children and grandparents need no phone number, and nobody outside can message them. |
+| **Couples and close friends** | Disappearing messages and view-once photos on a machine you own. |
+| **Sports teams and clubs** | A room for each squad, group calls, and members removed when they leave. |
+| **Travel or living abroad** | Voice and video calls home over any internet connection. |
+| **Home projects** | Share documents, warranties and Wi-Fi details without email or a public cloud. |
+
+### Business
+
+| Who | How it helps |
+| --- | --- |
+| **Sales and field teams** | Rooms by region, voice notes on the road, and an announcement channel only administrators post in. |
+| **Shops and restaurants** | Shift swaps and stock notes stay off staff members' personal chat accounts. |
+| **Agencies and consultants** | A separate room for each client, with files up to 100 MB. |
+| **Trades and construction** | Site photos and quick calls between office and crew. |
+| **Small professional offices** | Internal talk about clients stays on your own hardware. Check your legal duties first: AnomyChat has no compliance certification. |
+| **Community groups and charities** | No fee for each user, and no member phone numbers to collect. |
+
+For a business, the admin panel lets you create accounts, suspend a leaver, sign out a lost phone and see which administrator did what. You can also use your own name, colour and icon.
+
+**Not suited to:** emergency services, public support chat, more than a few hundred users, or anywhere records must be kept by law. Administrators cannot read or export encrypted chats.
+
 ## What you take on
 
 - **You are the support team.** Updates, backups and outages are your job.

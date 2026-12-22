@@ -187,8 +187,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .compose-context{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 24px;background:var(--surface-soft,#eef3fc);font-size:12px}.compose-context span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-search{padding:8px 24px;background:var(--surface,#fff);border-bottom:1px solid var(--border,#e4e9f1)}.chat-search input{width:100%;border:1px solid var(--border,#cbd5e1);border-radius:10px;padding:9px 12px}
 @media(max-width:700px){.typing-line,.compose-context,.chat-search{padding-left:12px;padding-right:12px}}
-.group-call-grid{flex:1;min-height:0;display:grid;gap:6px;padding:6px;background:#090909;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));align-content:center}
-.group-call-person{position:relative;margin:0}.group-call-person figcaption{position:absolute;left:8px;bottom:10px;padding:2px 8px;border-radius:8px;background:#000a;color:#fff;font-size:12px}
-.group-call-tile{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#1c1a1b}.group-call-tile.no-video{background:#2a2628}
+.group-call-grid{flex:1;min-height:0;display:grid;gap:6px;padding:6px;overflow:hidden;background:#090909;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));grid-auto-rows:minmax(0,1fr)}
+.group-call-person{position:relative;margin:0;min-width:0;min-height:0}.group-call-person figcaption{position:absolute;left:8px;bottom:10px;padding:2px 8px;border-radius:8px;background:#000a;color:#fff;font-size:12px}
+.group-call-tile{display:block;width:100%;height:100%;object-fit:cover;border-radius:10px;background:#1c1a1b}.group-call-tile.no-video{background:#2a2628}
 .live-call{background:#2c8a5b;color:#fff}
 @media print{body>*{display:none!important}body::after{content:"Printing is turned off for AnomyChat."}}

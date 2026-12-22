@@ -1,6 +1,7 @@
 // Group voice/video calls (mesh: everyone connects to everyone, fine up to ~6 people).
 // Media is WebRTC (DTLS-SRTP, end to end between devices); call setup goes over encrypted to-device messages.
 import type { MatrixClient, Room } from "matrix-js-sdk";
+import "./call-crypto";
 import { GroupCallIntent, GroupCallType, GroupCallEvent, GroupCallState, type GroupCall } from "matrix-js-sdk/lib/webrtc/groupCall";
 import type { CallFeed } from "matrix-js-sdk/lib/webrtc/callFeed";
 

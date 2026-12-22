@@ -24,6 +24,13 @@ A private messenger that a family, team or community runs on its own computer. C
 - **Privacy:** encrypted messages, files, room names and display names; recovery keys; emoji device verification; screenshots blocked in the Android app.
 - **Administration:** a web panel for accounts, rooms, password help, branding and server health.
 
+## Who it is for
+
+- **Personal:** families, friends, clubs and sports teams who want photos, plans and calls in one private place, without phone numbers.
+- **Business:** sales and field teams, shops, trades, agencies and small offices who want staff chat on their own hardware, with accounts they control.
+
+See [examples for each](docs/WHY_SELF_HOST.md#who-uses-it-and-for-what), including where it does not fit.
+
 ## What you need
 
 A 64-bit computer or VPS with 2 CPU cores, 2 GB of memory and a 40 GB SSD at minimum (4 cores and 8 GB recommended), Ubuntu 24.04, and a domain name. The project itself runs on an old MSI GF63 laptop. Docker installs everything else.
