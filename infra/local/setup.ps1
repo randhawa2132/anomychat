@@ -27,7 +27,7 @@ $macaroonSecret = New-Secret
 $formSecret = New-Secret
 
 Write-Host 'Generating the Synapse signing key...'
-& $docker run --rm --mount "type=bind,source=$dataDir,target=/data" -e SYNAPSE_SERVER_NAME=localhost -e SYNAPSE_REPORT_STATS=no ghcr.io/element-hq/synapse:v1.161.0 generate
+& $docker run --rm --mount "type=bind,source=$dataDir,target=/data" -e SYNAPSE_SERVER_NAME=localhost -e SYNAPSE_REPORT_STATS=no ghcr.io/element-hq/synapse:v1.167.1 generate
 if ($LASTEXITCODE -ne 0) { throw 'Synapse configuration generation failed.' }
 
 $signingKey = Get-ChildItem -LiteralPath $dataDir -Filter '*.signing.key' | Select-Object -First 1

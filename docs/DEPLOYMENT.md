@@ -1,4 +1,6 @@
-# Deploy your own AnomyChat server
+# Deployment reference
+
+New to this? Follow [Zero to working server](GETTING_STARTED.md) instead. This page holds the details for people already comfortable with Linux.
 
 These steps create a **new** Matrix server. Pick the public domain first: it becomes part of every user ID (`@name:chat.example.com`) and cannot be changed in place later. Never copy another installation's database, signing key, `.env`, or `data/` into a new deployment.
 
@@ -60,7 +62,7 @@ docker compose --profile turn up -d turn
 docker compose restart synapse
 ```
 
-For example, the second address may be `10.0.0.224`; it must be the Ubuntu machine's stable LAN address. Forward **TCP and UDP 3478**, plus **UDP 49160–49200**, from the router to that machine. Allow those ports in the host firewall too. The public address must be the router's current public IPv4, and the app domain must resolve to it. `setup-turn.sh` refuses to overwrite an existing TURN secret; it adds short-lived TURN credentials to Synapse and limits relay access to avoid connections to private network addresses. Keep `data/synapse/turn.secret` and `data/turn/turnserver.conf` in your off-device backup. If the public IPv4 or LAN address changes, update `external-ip`, `listening-ip`, and `relay-ip` in `turnserver.conf`, then restart TURN. Test a voice and video call from mobile data to home Wi-Fi in both directions. A connected call without working audio/video is still a failed test. The generic Android APK cannot receive incoming calls after it is fully closed; native background calling needs a separate Android push service.
+For example, the second address may be `10.0.0.224`; it must be the Ubuntu machine's stable LAN address. On a VPS without a private address, enter the public address twice. Forward **TCP and UDP 3478**, plus **UDP 49160–49200**, from the router to that machine. Allow those ports in the host firewall too. The public address must be the router's current public IPv4, and the app domain must resolve to it. `setup-turn.sh` refuses to overwrite an existing TURN secret; it adds short-lived TURN credentials to Synapse and limits relay access to avoid connections to private network addresses. Keep `data/synapse/turn.secret` and `data/turn/turnserver.conf` in your off-device backup. If the public IPv4 or LAN address changes, update `external-ip`, `listening-ip`, and `relay-ip` in `turnserver.conf`, then restart TURN. Test a voice and video call from mobile data to home Wi-Fi in both directions. A connected call without working audio/video is still a failed test. With Firebase configured, a closed Android app shows an "Incoming call" alert with the ringtone; tapping it opens the app to answer. Without Firebase, a closed app does not ring.
 
 Before real use, choose off-device encrypted backup storage and complete a restore rehearsal. See [Operations](OPERATIONS.md). Review [Security](SECURITY.md): the public admin portal does not have built-in MFA. Updates should be tested on a staging server before the live one.
 

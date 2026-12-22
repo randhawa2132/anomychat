@@ -11,13 +11,14 @@ import sys
 
 try:
     public, lan = (ipaddress.IPv4Address(value) for value in sys.argv[1:])
-    if not (public.is_global and lan.is_private):
-        raise ValueError("Expected public and LAN IPv4 addresses")
+    # On a VPS the server may hold the public address itself.
+    if not (public.is_global and (lan.is_private or lan == public)):
+        raise ValueError("Expected public and server IPv4 addresses")
 except ValueError:
     sys.exit(1)
 PY
 then
-  echo "Usage: bash setup-turn.sh PUBLIC_IPV4 SERVER_LAN_IPV4" >&2
+  echo "Usage: bash setup-turn.sh PUBLIC_IPV4 SERVER_LAN_IPV4 (on a VPS, repeat the public address if it has no private one)" >&2
   exit 1
 fi
 
@@ -41,11 +42,13 @@ command -v openssl >/dev/null || { echo "OpenSSL is required." >&2; exit 1; }
 mkdir -p "$turn_dir"
 chmod 700 "$turn_dir"
 secret="$(openssl rand -hex 32)"
+external_ip="$public_ip"
+[[ "$public_ip" == "$lan_ip" ]] || external_ip="$public_ip/$lan_ip"
 printf '%s\n' "$secret" > "$turn_secret"
 cat > "$turn_config" <<EOF
 listening-ip=$lan_ip
 relay-ip=$lan_ip
-external-ip=$public_ip/$lan_ip
+external-ip=$external_ip
 listening-port=3478
 min-port=49160
 max-port=49200

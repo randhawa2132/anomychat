@@ -32,7 +32,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   synapse:
-    image: ghcr.io/element-hq/synapse:v1.161.0
+    image: ghcr.io/element-hq/synapse:v1.167.1
     restart: unless-stopped
     user: "${HOST_UID:?Run setup.sh first}:${HOST_GID:?Run setup.sh first}"
     environment:
@@ -95,7 +95,7 @@ services:
     cap_drop: [ALL]
 
   caddy:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST:?Run setup.sh first}
@@ -118,7 +118,7 @@ services:
           - "${PUBLIC_HOST:?Run setup.sh first}"
 
   turn:
-    image: coturn/coturn:4.18.0-r0
+    image: coturn/coturn:4.19.2-r0
     profiles: [turn]
     # Run as the 0600 config's owner, or coturn ignores it and runs as an open relay.
     user: ${HOST_UID:?Run setup.sh first}:${HOST_GID:?Run setup.sh first}
@@ -141,8 +141,8 @@ volumes:
 networks:
   database:
     internal: true
-  # Pinned for new installs: setup.sh allows this subnet for Synapse push requests.
+  # setup.sh picks this subnet and allows it for Synapse push requests.
   edge:
     ipam:
       config:
-      - subnet: 172.18.0.0/16
+      - subnet: ${EDGE_SUBNET:-172.18.0.0/16}
