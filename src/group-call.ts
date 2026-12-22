@@ -3,6 +3,7 @@
 import type { MatrixClient, Room } from "matrix-js-sdk";
 import "./call-crypto";
 import { callControl, updateCallControl } from "./icons.ts";
+import { speakerButton } from "./phone.ts";
 import { addCall, callConnected, callTime, openCalls, otherCall, removeCall, setHold, swapCalls, type LiveCall } from "./calls.ts";
 import { GroupCallIntent, GroupCallType, GroupCallEvent, GroupCallState, type GroupCall } from "matrix-js-sdk/lib/webrtc/groupCall";
 import type { CallFeed } from "matrix-js-sdk/lib/webrtc/callFeed";
@@ -101,7 +102,9 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   const leave = callControl("Leave", "phone-disconnect-fill", "hangup-button");
   const hold = callControl("Hold", "pause-fill");
   const swap = callControl("Swap", "arrows-left-right");
-  controls.append(mic, ...(video ? [camera] : []), hold, swap, leave);
+  const speaker = callControl("Speaker on", "speaker-simple-high", "call-control", "Speaker");
+  speakerButton(speaker, (on) => { updateCallControl(speaker, on ? "Speaker off" : "Speaker on", "speaker-simple-high", "Speaker"); speaker.classList.toggle("on", on); }, (error) => showError(error));
+  controls.append(mic, speaker, ...(video ? [camera] : []), hold, swap, leave);
   const timer = el("p", "call-timer");
   dialog.append(el("h2", "", title), feedback, timer, grid, controls);
   document.body.append(dialog);

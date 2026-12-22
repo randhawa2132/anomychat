@@ -61,7 +61,7 @@ Checked in December 2026. Products change, so follow the links for current detai
 
 ### What feels familiar
 
-Replies, emoji reactions, editing, typing indicators, search, voice notes, files up to 100 MB, disappearing messages, view-once media, voice and video calls, and emoji device verification all work much as they do elsewhere.
+Replies, emoji reactions, @mentions, forwarding, editing, typing indicators, search, voice notes, files up to 100 MB, disappearing messages, view-once media, voice and video calls, and emoji device verification all work much as they do elsewhere.
 
 ### Compared with Element
 
