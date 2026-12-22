@@ -67,7 +67,7 @@ Run `npm ci`, then `npm ci --prefix infra/local/push`, then `npm test` for the t
 
 - The server's operator can see who talks to whom and when, but not normally what is said. See [Security](docs/SECURITY.md).
 - Lose both your devices and your recovery key, and old messages cannot be recovered by anyone.
-- Android background alerts need your own Firebase project. The iPhone project must be built on a Mac and has no native background alerts.
+- Android background alerts need your own Firebase project. The iPhone app builds on GitHub, but Apple needs a paid account for lasting installs and background alerts. See [iPhone](docs/IPHONE.md).
 - Browsers cannot detect every screenshot or screen recording, and nothing stops a photo taken with another camera.
 - The admin panel has no second sign-in factor. Use a strong, unique password.
 - Each installation serves one group on one machine, with no automatic failover. Backups are your responsibility.

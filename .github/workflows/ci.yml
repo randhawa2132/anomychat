@@ -41,6 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
       - run: npm ci
       - run: npm run mobile:sync
       - run: sh ./gradlew --no-daemon :app:compileDebugJavaWithJavac

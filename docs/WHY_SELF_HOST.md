@@ -34,7 +34,7 @@ AnomyChat gives a closed group, such as a family, team, club, clinic or communit
 | **Small professional offices** | Internal talk about clients stays on your own hardware. Check your legal duties first: AnomyChat has no compliance certification. |
 | **Community groups and charities** | No fee for each user, and no member phone numbers to collect. |
 
-For a business, the admin panel lets you create accounts, suspend a leaver, sign out a lost phone and see which administrator did what. You can also use your own name, colour and icon.
+For a business, the admin panel lets you create accounts, suspend or delete a leaver, delete a room, sign out a lost phone and see which administrator did what. You can also use your own name, colour and icon.
 
 **Not suited to:** emergency services, public support chat, more than a few hundred users, or anywhere records must be kept by law. Administrators cannot read or export encrypted chats.
 

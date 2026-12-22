@@ -132,6 +132,11 @@ export async function disableWebPush(client: MatrixClient, userId: string): Prom
   if (failure) throw failure;
 }
 
+/** Tells the alert server that blocked people or timed mutes changed. */
+export async function alertPreferencesChanged(client: MatrixClient): Promise<void> {
+  await fetch(new URL("/_push/v1/preferences", client.getHomeserverUrl()), { method: "POST", headers: { Authorization: `Bearer ${client.getAccessToken()}` } }).catch(() => {});
+}
+
 /** `shared` lists rooms that show invited people already know the caller. */
 type Ring = { video?: boolean; state?: "missed" | "answered" | "busy" | "over"; shared?: string[]; ring?: string };
 /** Starts ringing the other people in the room, or stops it. Returns the ring's id, so a late "missed" cannot end a newer ring. Best effort. */
