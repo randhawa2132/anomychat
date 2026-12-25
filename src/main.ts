@@ -5401,6 +5401,7 @@ function openAlertInvite(roomId: string, answer: boolean): void {
   activeSection = "notifications";
   renderApp();
   if (answer && isCallRoom(room)) showCallInvite(room, true);
+  updateCallOnly(5000);
 }
 
 function openAlertRoom(roomId: string, answer = false): void {
@@ -5415,6 +5416,7 @@ function openAlertRoom(roomId: string, answer = false): void {
   }
   pendingAlertRoom = null;
   if (answer) answerFromAlert(roomId, pendingAlertAt);
+  updateCallOnly(5000);
   activeSection = "chats";
   activeRoomId = roomId;
   markRoomRead(roomId);
