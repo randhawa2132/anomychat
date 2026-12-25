@@ -16,7 +16,7 @@ const ecdsa = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 
 /** `people` holds each member's public signing key, received as an encrypted message while online. */
 export type EmergencyRoom = { roomId: string; key: CryptoKey; people: Map<string, CryptoKey> };
-export type EmergencyMessage = { id: string; roomId: string; sender: string; at: number; text: string };
+export type EmergencyMessage = { id: string; roomId: string; sender: string; at: number; text: string; ttl?: number };
 
 export const newSigner = (): Promise<CryptoKeyPair> => crypto.subtle.generateKey(ecdsa, false, ["sign", "verify"]);
 export const readSigner = (raw: BufferSource): Promise<CryptoKey> => crypto.subtle.importKey("raw", raw, ecdsa, true, ["verify"]);
@@ -37,10 +37,10 @@ export function packetId(packet: Uint8Array): string {
   return [...sha256(packet.subarray(2)).subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function seal(room: EmergencyRoom, sender: string, signer: CryptoKey, text: string, at = Date.now()): Promise<Uint8Array> {
+export async function seal(room: EmergencyRoom, sender: string, signer: CryptoKey, text: string, at = Date.now(), ttl = 0): Promise<Uint8Array> {
   if (!text || text.length > maxEmergencyText) throw new Error(`Emergency messages can have up to ${maxEmergencyText} characters.`);
   const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const body = new TextEncoder().encode(JSON.stringify([sender, at, text]));
+  const body = new TextEncoder().encode(JSON.stringify([sender, at, text, ...(ttl ? [ttl] : [])]));
   const signature = new Uint8Array(await crypto.subtle.sign(ecdsa, signer, signedPart(room.roomId, nonce, body)));
   const secret = await crypto.subtle.encrypt({ name: aes, iv: nonce, additionalData: roomLabel(room.roomId) }, room.key, new Uint8Array([...signature, ...body]));
   return new Uint8Array([version, maxHops, ...nonce, ...new Uint8Array(secret)]);
@@ -59,12 +59,13 @@ export async function open(packet: Uint8Array, rooms: EmergencyRoom[], now = Dat
     let content: unknown;
     try { content = JSON.parse(new TextDecoder().decode(body)); } catch { return null; }
     if (!Array.isArray(content)) return null;
-    const [sender, at, text] = content as unknown[];
+    const [sender, at, text, ttl] = content as unknown[];
     if (typeof sender !== "string" || typeof at !== "number" || typeof text !== "string" || !text || text.length > maxEmergencyText) return null;
     if (!(at > now - maxAgeMs && at < now + maxClockSkewMs)) return null;
+    if (ttl !== undefined && !(typeof ttl === "number" && ttl > 0)) return null;
     const person = room.people.get(sender);
     if (!person || !await crypto.subtle.verify(ecdsa, person, signature, signedPart(room.roomId, nonce, body))) return null;
-    return { id: packetId(packet), roomId: room.roomId, sender, at, text };
+    return { id: packetId(packet), roomId: room.roomId, sender, at, text, ...(ttl ? { ttl: ttl as number } : {}) };
   }
   return null;
 }

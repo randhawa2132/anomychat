@@ -68,9 +68,10 @@ export function nearbyCard(): HTMLElement {
   return card;
 }
 
-/** Messages in this chat that came or went through nearby phones. `name` gives null for someone whose messages are hidden. */
-export function nearbyBubbles(roomId: string, ownId: string, name: (userId: string) => string | null): HTMLElement[] {
+/** Messages in this chat since `after` that came or went through nearby phones. `name` gives null for someone whose messages are hidden. */
+export function nearbyBubbles(roomId: string, ownId: string, after: number, name: (userId: string) => string | null): HTMLElement[] {
   return nearbyIn(roomId).flatMap((item) => {
+    if (item.at <= after) return [];
     const own = item.sender === ownId;
     const who = own ? "" : name(item.sender);
     if (who === null) return [];
