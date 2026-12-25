@@ -67,7 +67,8 @@ public class NearbyService extends Service {
     private static final int MESSAGE_ID = 10;
     private static final int MAX_PACKET = 4096;
     private static final int MAX_PEERS = 6;
-    private static final int MAX_WAITING = 400;
+    /** More than the app ever offers at once. */
+    private static final int MAX_WAITING = 300;
     private static final int MAX_ARRIVING = 100;
     private static final int WINDOW_MS = 10000;
     private static final int RETRY_MS = 10000;
@@ -79,6 +80,7 @@ public class NearbyService extends Service {
         int pieceBytes = 20;
         boolean writing = false;
         final ArrayDeque<byte[]> waiting = new ArrayDeque<>();
+        final ArrayDeque<byte[]> pieces = new ArrayDeque<>();
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -297,24 +299,30 @@ public class NearbyService extends Service {
         handler.post(() -> {
             for (Map.Entry<String, Peer> entry : new HashMap<>(peers).entrySet()) {
                 Peer peer = entry.getValue();
-                int size = peer.pieceBytes - 1;
-                if (peer.inbox == null || peer.waiting.size() + packet.length / size >= MAX_WAITING) continue;
-                for (int at = 0; at < packet.length; at += size) {
-                    int end = Math.min(at + size, packet.length);
-                    byte[] piece = new byte[end - at + 1];
-                    piece[0] = (byte) (end == packet.length ? 1 : 0);
-                    System.arraycopy(packet, at, piece, 1, end - at);
-                    peer.waiting.add(piece);
-                }
+                if (peer.inbox == null || peer.waiting.size() >= MAX_WAITING) continue;
+                peer.waiting.add(packet);
                 write(entry.getKey(), peer);
             }
         });
     }
 
+    private static void split(Peer peer, byte[] packet) {
+        int size = peer.pieceBytes - 1;
+        for (int at = 0; at < packet.length; at += size) {
+            int end = Math.min(at + size, packet.length);
+            byte[] piece = new byte[end - at + 1];
+            piece[0] = (byte) (end == packet.length ? 1 : 0);
+            System.arraycopy(packet, at, piece, 1, end - at);
+            peer.pieces.add(piece);
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void write(String address, Peer peer) {
-        if (peer.writing || peer.waiting.isEmpty()) return;
-        byte[] piece = peer.waiting.poll();
+        if (peer.writing) return;
+        if (peer.pieces.isEmpty() && !peer.waiting.isEmpty()) split(peer, peer.waiting.poll());
+        byte[] piece = peer.pieces.poll();
+        if (piece == null) return;
         boolean started;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) started = peer.gatt.writeCharacteristic(peer.inbox, piece, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS;
         else { peer.inbox.setValue(piece); started = peer.gatt.writeCharacteristic(peer.inbox); }

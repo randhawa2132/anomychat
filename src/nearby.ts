@@ -5,7 +5,7 @@ import { fromBase64, packetId, seal, toBase64, type EmergencyMessage } from "./e
 import { flag, key, storageKey } from "./events";
 import { requireKnownIdentities } from "./identity";
 import { absorbNearbyKey, forgetNearbyKeys, keepNearbyRooms, keyAnnounced, keyToAnnounce, loadNearbyKeys, nearbyKeyType, ownRoom, preparedRooms, readableRooms, takeBack } from "./nearby-keys";
-import { addNearby, finishNearby, forgetNearbyLog, loadNearbyLog, nearbyTwin, nearbyWaiting } from "./nearby-log";
+import { addNearby, finishNearby, forgetNearbyLog, isTwin, loadNearbyLog, nearbyTwin, nearbyWaiting } from "./nearby-log";
 import { mesh } from "./nearby-mesh";
 
 const Nearby = registerPlugin<{
@@ -24,7 +24,7 @@ const onKey = storageKey("nearby-v1");
 const maxMembers = 40;
 const prepareEveryMs = 30_000;
 
-type Session = { client: MatrixClient; userId: string; changed: () => void; say: (message: string) => void; hidden: (userId: string) => boolean };
+type Session = { client: MatrixClient; userId: string; changed: () => void; say: (message: string) => void; silent: (userId: string, roomId: string) => boolean };
 let session: Session | null = null;
 let peers = 0;
 let working = true;
@@ -44,15 +44,17 @@ export function onNearbyPeers(run: () => void): void { peersChanged = run; }
 const joined = (room: Room | null | undefined): string[] => room?.getMyMembership() === "join" ? room.getJoinedMembers().map((member) => member.userId) : [];
 
 const net = mesh({
-  rooms: () => readableRooms((roomId) => joined(session?.client.getRoom(roomId))),
+  rooms: () => readableRooms((roomId) => { const members = joined(session?.client.getRoom(roomId)); return members.length > maxMembers ? [] : members; }),
   send: (packet) => void Nearby.send({ data: toBase64(packet) }).catch(() => { /* Nobody is close by: it is offered again later. */ }),
   show,
 });
 
 function show(message: EmergencyMessage): void {
   if (!session || !addNearby(message)) return;
+  // The chat may already have it, when only the server's answer to the sender was lost.
+  if (session.client.getRoom(message.roomId)?.getLiveTimeline().getEvents().some((event) => event.getSender() === message.sender && event.getType() === "m.room.message" && event.getOriginalContent().body === message.text && typeof flag(event.getOriginalContent(), "nearby") !== "string" && isTwin(message.at, event.getTs()))) { finishNearby(message.id, message.roomId, message.sender); return; }
   session.changed();
-  if (session.hidden(message.sender)) return;
+  if (session.silent(message.sender, message.roomId)) return;
   if (document.hidden) void Nearby.alert().catch(() => {});
   else session.say("A message came through nearby phones");
 }
@@ -62,9 +64,9 @@ function repost(userId: string): void {
 }
 
 /** Called after signing in or opening the app. */
-export function startNearby(client: MatrixClient, userId: string, changed: () => void, say: (message: string) => void, hidden: (userId: string) => boolean): void {
+export function startNearby(client: MatrixClient, userId: string, changed: () => void, say: (message: string) => void, silent: (userId: string, roomId: string) => boolean): void {
   if (!nearbyAvailable) return;
-  session = { client, userId, changed, say, hidden };
+  session = { client, userId, changed, say, silent };
   loadNearbyKeys(userId);
   loadNearbyLog(userId).forEach(net.known);
   if (!listening) {
@@ -96,6 +98,8 @@ export function stopNearby(): void {
   if (!session) return;
   session = null;
   peers = 0;
+  clearTimeout(offering);
+  net.reset();
   localStorage.removeItem(onKey);
   forgetNearbyKeys();
   forgetNearbyLog();
@@ -129,6 +133,7 @@ async function prepare(client: MatrixClient): Promise<void> {
       try {
         await requireKnownIdentities(client, room);
         await client.sendEvent(room.roomId, nearbyKeyType as never, content as never);
+        if (session?.client !== client) return;
         keyAnnounced(room.roomId, content.key, members);
       } catch { /* Tried again with the next check. */ }
     }
@@ -172,7 +177,7 @@ export function absorbNearby(event: MatrixEvent): void {
   const sender = event.getSender();
   if (!session || !roomId || !sender || !event.isEncrypted() || event.isDecryptionFailure() || event.isRedacted()) return;
   const content = event.getOriginalContent();
-  if (event.getType() === nearbyKeyType) absorbNearbyKey(roomId, sender, event.getTs(), content as { signer?: unknown; key?: unknown });
+  if (event.getType() === nearbyKeyType) { if (absorbNearbyKey(roomId, sender, event.getTs(), content as { signer?: unknown; key?: unknown })) void net.reread(); }
   else if (event.getType() === "m.room.message" && typeof flag(content, "nearby") === "string") { if (finishNearby(flag(content, "nearby") as string, roomId, sender)) session.changed(); }
   else if (event.getType() === "m.room.message" && sender !== session.userId) {
     const twin = nearbyTwin(roomId, sender, content.body, event.getTs());
@@ -185,8 +190,8 @@ const reachable = (client: MatrixClient): boolean => navigator.onLine && ["PREPA
 /** True when the text went to nearby phones instead of the server. `failed` is the try that got no answer: the same number is used again, so the server keeps one copy. */
 export async function sendNearby(client: MatrixClient, roomId: string, text: string, ttl: number, failed?: string): Promise<boolean> {
   if (!nearbyOn() || client !== session?.client || (failed === undefined && reachable(client))) return false;
-  const own = await ownRoom(roomId);
-  if (!own) return false;
+  const own = joined(client.getRoom(roomId)).length > maxMembers ? null : await ownRoom(roomId);
+  if (!own || client !== session?.client) return false;
   const { userId, changed } = session;
   const at = Date.now();
   const packet = await seal(own.room, userId, own.signer, text, at, ttl);

@@ -75,6 +75,12 @@ test("a removed member is no longer read, and cannot read the new key", async ()
 
 test("a second phone of the same account takes over without a fight", async () => {
   const other = { signer: toBase64(new Uint8Array(65).fill(4)), key: toBase64(new Uint8Array(32)) };
+  keys.absorbNearbyKey(roomId, bob, Date.now() + 50_000, other);
+  // Until the chat shows this phone's own key, its place in the order is not known.
+  assert.notEqual(await keys.ownRoom(roomId), null);
+  const mine = JSON.parse(store.get(`anomychat-nearby-keys-v1:${bob}`));
+  keys.absorbNearbyKey(roomId, bob, Date.now() + 55_000, { signer: mine.signer.shown, key: mine.own[roomId].key });
+  assert.notEqual(await keys.ownRoom(roomId), null);
   keys.absorbNearbyKey(roomId, bob, Date.now() + 60_000, other);
   assert.equal(await keys.ownRoom(roomId), null);
   assert.equal(await keys.keyToAnnounce(roomId, [ann]), null);
@@ -132,6 +138,7 @@ test("own messages wait for the internet, and many messages do not grow the list
   assert.deepEqual(log.nearbyWaiting(bob).map((item) => item.packet), ["cGFja2V0"]);
   for (let index = 0; index < 600; index++) log.addNearby({ id: `${index}`, roomId, sender: ann, at: 1000 + index, text: "x" });
   assert.equal(log.nearbyIn(roomId).length <= 500, true);
+  assert.equal(log.nearbyWaiting(bob).length, 1, "a message that still has to be sent is never dropped");
   assert.equal(log.nearbyIn(roomId).at(-1).id, "599");
 });
 
@@ -167,6 +174,24 @@ test("a packet is shown once, passed on with one hop less, and repeats are dropp
   // A phone that comes close later is offered what is being carried.
   mine.offer();
   assert.equal(mine.sent.length, 2);
+});
+
+test("a packet that came before its key is read once the key is there, and nothing outlives a sign-out", async () => {
+  const rooms = [];
+  const mine = node(rooms);
+  await mine.receive(await write(annPhone, "early"));
+  assert.equal(mine.shown.length, 0);
+  rooms.push(...await keys.readableRooms(() => [ann, bob]));
+  await mine.reread();
+  await mine.reread();
+  assert.deepEqual(mine.shown.map((message) => message.text), ["early"]);
+  const late = mine.receive(await write(annPhone, "for the last account"));
+  mine.reset();
+  await late;
+  assert.equal(mine.shown.length, 1);
+  mine.sent.length = 0;
+  mine.offer();
+  assert.equal(mine.sent.length, 0);
 });
 
 test("a changed copy is refused and does not block the real packet", async () => {

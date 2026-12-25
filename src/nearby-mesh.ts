@@ -18,7 +18,9 @@ type Carried = { packet: Uint8Array; since: number }[];
 export function mesh(deps: { rooms: () => Promise<EmergencyRoom[]>; send: (packet: Uint8Array) => void; show: (message: EmergencyMessage) => void }) {
   const any = limiter(300, 10_000);
   const unreadable = limiter(40, 10_000);
-  const memory = packetMemory();
+  let memory = packetMemory();
+  // Counts sign-ins, so a packet opened for one account is never shown to the next.
+  let account = 0;
   // Kept apart, so a flood of junk cannot push out this phone's own chats.
   const ours: Carried = [];
   const others: Carried = [];
@@ -29,15 +31,37 @@ export function mesh(deps: { rooms: () => Promise<EmergencyRoom[]>; send: (packe
   };
   return {
     /** For messages this phone already had before it was restarted. */
-    known: memory.add,
+    known: (id: string): void => memory.add(id),
     async receive(packet: Uint8Array, now = Date.now()): Promise<void> {
       if (!any(now) || !wellFormed(packet) || !memory.first(packet)) return;
+      const mine = account;
       const message = await open(packet, await deps.rooms(), now);
+      if (mine !== account) return;
       if (message) deps.show(message);
       // A packet this phone cannot read may be for other people, or junk: only a few are passed on.
       else if (!unreadable(now)) return;
       const next = passOn(packet);
       if (next) carry(message ? ours : others, next, now);
+    },
+    /** Tries the packets of others again after a new key came in. */
+    async reread(now = Date.now()): Promise<void> {
+      const mine = account;
+      const rooms = await deps.rooms();
+      for (const item of [...others]) {
+        const message = await open(item.packet, rooms, now);
+        if (mine !== account) return;
+        const at = message ? others.indexOf(item) : -1;
+        if (!message || at < 0) continue;
+        ours.push(...others.splice(at, 1));
+        if (ours.length > maxCarried) ours.shift();
+        deps.show(message);
+      }
+    },
+    /** Another account: nothing of the last one is kept or passed on. */
+    reset(): void {
+      account++;
+      memory = packetMemory();
+      ours.length = others.length = 0;
     },
     /** A message written on this phone. */
     post(packet: Uint8Array, now = Date.now()): void {
