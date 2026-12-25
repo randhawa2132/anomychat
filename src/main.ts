@@ -1489,12 +1489,12 @@ function newGroup(): void {
       keepRoomName(result.room_id, groupName);
       const named = await waitForEncryptedRoom(target, result.room_id).then((created) => sendRoomMeta(target, created, { name: groupName })).then(() => true, () => false);
       if (client !== target) return;
-      if (picture && named) await sendSecurePicture([result.room_id], picture, "room");
+      const pictured = !picture || named && await sendSecurePicture([result.room_id], picture, "room");
       if (client !== target) return;
       dialog.close();
       shareSoon(target, renderDetails);
       openRoomFromList(result.room_id);
-      setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
+      setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." : !pictured ? "Group created, but the picture was not saved. Add it in Group info." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
     } catch (error) {
       feedback.textContent = `Could not create the group: ${errorMessage(error)}`;
       submit.disabled = false;
@@ -2153,7 +2153,7 @@ function roomDetails(roomId: string): void {
     aboutLabel.append(about);
     const save = element("button", "primary", "Save");
     save.type = "submit";
-    form.append(label, aboutLabel, save);
+    form.append(label, ...(room.currentState.maySendStateEvent("m.room.topic", session.userId) ? [aboutLabel] : []), save);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       save.disabled = true;
@@ -3295,7 +3295,7 @@ function groupLine(room: Room, event: MatrixEvent): string | null {
     return changed.length ? changed.map((id) => Number(now[id] ?? 0) >= 50 ? `${by} made ${other(id)} an admin` : `${by} removed ${other(id)} as admin`).join(" · ") : null;
   }
   const change = metaChange(event, room);
-  return !change ? null : change.name ? `${by} changed the group name to “${change.name}”` : `${by} changed the group description`;
+  return !change ? null : change.name ? `${by} changed the group name to “${change.name}”` : change.topic ? `${by} changed the group description` : `${by} removed the group description`;
 }
 
 function lineSender(room: Room, event: MatrixEvent): string {

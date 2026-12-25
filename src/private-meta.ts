@@ -228,12 +228,12 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   if (!ownId) return;
   const may = (type: string) => room.currentState.maySendStateEvent(type, ownId);
   const name = may("m.room.name") ? update.name ?? privateRoomName(room.roomId) : undefined;
-  const topic = may("m.room.topic") ? update.topic ?? privateTopic(room.roomId) : undefined;
+  const topic = may("m.room.topic") ? update.topic ?? cache.rooms[room.roomId]?.topic?.value : undefined;
   const ownName = privatePersonName(ownId);
   if (!name && topic === undefined && !ownName) return;
   // Says which detail is new, so the chat can show "changed the group name" once and not for every repeat.
   const before = cache.rooms[room.roomId];
-  const changed = [...(name && update.name && before?.name && before.name.value !== name ? ["name"] : []), ...(topic && update.topic && before?.topic?.value !== topic ? ["topic"] : [])];
+  const changed = [...(name && update.name && before?.name && before.name.value !== name ? ["name"] : []), ...(topic !== undefined && update.topic !== undefined && (before?.topic?.value ?? "") !== topic ? ["topic"] : [])];
   await requireKnownIdentities(client, room);
   const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic !== undefined ? { topic } : {}), ...(changed.length ? { changed } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
   // This device does not have to read its own message back to show the name.
@@ -314,26 +314,36 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
   } catch { /* Tried again on the next start. */ }
 }
 
+/** Whether the sender was allowed to change this when they did, even if they no longer are. */
+function mayHave(event: MatrixEvent, room: Room, stateType: string): boolean {
+  if (room.currentState.maySendStateEvent(stateType, event.getSender() ?? "")) return true;
+  const levels = room.currentState.getStateEvents("m.room.power_levels", "")?.getContent<{ events?: Record<string, number>; state_default?: number }>();
+  return (event.sender?.powerLevel ?? 0) >= (levels?.events?.[stateType] ?? levels?.state_default ?? 50);
+}
+
 /** What a room_meta message changed, for a line in the chat. Only from people allowed to change it. */
 export function metaChange(event: MatrixEvent, room: Room): { name?: string; topic?: string } | null {
   if (localName(event.getType()) !== roomMetaName || !event.isEncrypted() || event.isDecryptionFailure() || event.isRedacted()) return null;
   const content = event.getOriginalContent() as { name?: unknown; topic?: unknown; changed?: unknown };
-  const sender = event.getSender() ?? "";
   const result: { name?: string; topic?: string } = {};
   for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
-    const value = text(content[field], max);
-    if (value && Array.isArray(content.changed) && content.changed.includes(field) && room.currentState.maySendStateEvent(stateType, sender)) result[field] = value;
+    const value = field === "topic" && content.topic === "" ? "" : text(content[field], max);
+    if (value !== undefined && Array.isArray(content.changed) && content.changed.includes(field) && mayHave(event, room, stateType)) result[field] = value;
   }
-  return result.name || result.topic ? result : null;
+  return result.name || result.topic !== undefined ? result : null;
 }
 
+const asking = new Set<string>();
 /** Asks the admins, in an encrypted note nobody sees, to send the group's name again. Once a week at most. */
 export async function askForName(client: MatrixClient, room: Room): Promise<boolean> {
   const week = 7 * 24 * 60 * 60 * 1000;
   if (!nameMissing(room) || !room.hasEncryptionStateEvent() || !room.maySendMessage() || Date.now() - (cache.rooms[room.roomId]?.asked ?? 0) < week) return false;
+  if (asking.has(room.roomId)) return false;
+  asking.add(room.roomId);
+  try { await client.sendEvent(room.roomId, roomMetaType as never, { ask: true } as never); }
+  finally { asking.delete(room.roomId); }
   cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], asked: Date.now() };
   save();
-  await client.sendEvent(room.roomId, roomMetaType as never, { ask: true } as never);
   return true;
 }
 
