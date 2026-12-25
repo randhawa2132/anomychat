@@ -35,6 +35,32 @@ export function keepPicture(client: MatrixClient, slot: string, event: MatrixEve
   saveKeptSoon(client);
 }
 
+export type SharedPicture = { room: string; id: string; sender: string; ts: number; content: Record<string, unknown> };
+
+/** The newest pictures this device can show, for the account's other devices. */
+export function exportPictures(max = 200): Record<string, SharedPicture> {
+  return Object.fromEntries([...pictures].filter(([, event]) => !event.isRedacted() && event.getId()?.startsWith("$"))
+    .sort(([a, x], [b, y]) => y.getTs() - x.getTs() || (a < b ? -1 : 1)).slice(0, max)
+    .map(([slot, event]) => [slot, { room: event.getRoomId()!, id: event.getId()!, sender: event.getSender()!, ts: event.getTs(), content: event.getOriginalContent() }]));
+}
+
+/** Takes pictures another device of this account already read. They pass the same checks as a message from the room. */
+export function importPictures(data: unknown): boolean {
+  let found = false;
+  for (const [slot, item] of Object.entries(data && typeof data === "object" ? data as Record<string, Partial<SharedPicture> | null> : {})) {
+    const old = pictures.get(slot);
+    if (!readable || !item || typeof item.room !== "string" || typeof item.id !== "string" || !item.id.startsWith("$") || typeof item.sender !== "string" || typeof item.ts !== "number" || !item.content || typeof item.content !== "object") continue;
+    if (old && !old.isRedacted() && old.getTs() >= item.ts) continue;
+    const event = new MatrixEvent({ type: "m.room.message", content: item.content, sender: item.sender, room_id: item.room, event_id: item.id, origin_server_ts: item.ts });
+    // It was read from an encrypted message on the other device, and is treated as one here.
+    event.makeEncrypted("m.room.encrypted", {}, "", "");
+    if (readable(event) !== slot || slot.startsWith("!") && slot !== item.room) continue;
+    pictures.set(slot, event);
+    found = true;
+  }
+  return found;
+}
+
 export function dropPicture(eventId: string): void {
   for (const [slot, event] of pictures) if (event.getId() === eventId) pictures.delete(slot);
   unread = unread.filter(([, id]) => id !== eventId);

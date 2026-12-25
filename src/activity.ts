@@ -135,3 +135,13 @@ export function timeAgo(at: number, now = Date.now()): string {
   if (minutes < 48 * 60) return "yesterday";
   return new Date(at).toLocaleDateString([], { day: "numeric", month: "short" });
 }
+
+/** One line for a membership change in a group, or null when nothing worth saying changed. `who` is the person it happened to. */
+export function memberLine(by: string, who: string, self: boolean, now: unknown, before: unknown): string | null {
+  if (now === "invite") return `${by} invited ${who}`;
+  // A join after a join is only a changed profile.
+  if (now === "join") return before === "join" ? null : `${by} joined`;
+  if (now !== "leave" && now !== "ban") return null;
+  if (self) return before === "invite" ? `${by} declined the invitation` : before === "join" ? `${by} left` : null;
+  return before === "invite" ? `${by} cancelled the invitation for ${who}` : before === "knock" ? `${by} declined the request from ${who}` : before === "join" ? `${by} removed ${who}` : null;
+}
