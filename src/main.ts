@@ -2731,7 +2731,7 @@ function answerFromAlert(roomId: string, at: number): void {
   const wanted = { roomId, until: Date.now() + 30000, at };
   wantedCall = wanted;
   setStatus("Connecting the call…");
-  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); if (isCallOnly()) showCallOnly(false); } }, 30000);
+  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); updateCallOnly(); } }, 30000);
 }
 
 const rangAt = new Map<string, number>();
