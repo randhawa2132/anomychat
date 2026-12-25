@@ -20,7 +20,7 @@ It asks for your web address, whether to set up calls, and an administrator name
 
 - **Android:** the AnomyChat app, with full-screen calls and alerts. This is where our work goes.
 - **Mac, Windows and Linux:** open your chat address in Chrome, Edge, Firefox or Safari. There is nothing to install.
-- **iPhone and iPad:** we don't make an Apple app, and we don't plan to. You can use the website in Safari and [add it to the Home Screen](docs/IPHONE.md).
+- **iPhone and iPad:** we'd love to make an iOS app, but Apple wants $99 a year for the honour, and frankly we don't give a fuck. Open the website in Safari, [add it to the Home Screen](docs/IPHONE.md), and pretend it came from the App Store.
 
 ## Documentation
 

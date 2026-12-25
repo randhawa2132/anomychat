@@ -1,6 +1,6 @@
 # AnomyChat on iPhone
 
-We don't make an app for iPhone or iPad, and we don't plan to. Android is where our work goes. You can use the website instead, and it takes a minute to set up.
+Looking for the iOS app? So is Apple's $99 a year. There isn't one, there won't be one, and we don't give a fuck. Android gets the love here. You can still use the website on your iPhone, and it takes a minute to set up.
 
 ## Website on the Home Screen
 
