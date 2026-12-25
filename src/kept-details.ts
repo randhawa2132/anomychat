@@ -2,7 +2,7 @@
 // This remembers where they are. The server gets only room and message IDs, never what is in them.
 import { ConnectionError, MatrixEvent, type MatrixClient } from "matrix-js-sdk";
 import { key } from "./events.ts";
-import { absorbPrivateMeta, metaRefs, ownNameSaved, sendRoomMeta } from "./private-meta.ts";
+import { absorbPrivateMeta, metaRefs, ownNameSaved, sendRoomMeta, unsentRoomNames } from "./private-meta.ts";
 import { cleanRefs, sameRefs, type Ref } from "./refs.ts";
 
 const accountData = key("kept_details");
@@ -108,6 +108,10 @@ async function loadOnce(client: MatrixClient, mine: number, older: Ref[], change
   const room = client.getRooms().find((item) => item.getMyMembership() === "join" && item.hasEncryptionStateEvent() && item.maySendMessage());
   // A name saved while nothing could be sent goes out now.
   if (room && ownNameSaved() === "unsent") await sendRoomMeta(client, room).catch((error) => { offline = error instanceof ConnectionError; });
+  for (const id of unsentRoomNames()) {
+    const named = client.getRoom(id);
+    if (named?.getMyMembership() === "join" && named.hasEncryptionStateEvent()) await sendRoomMeta(client, named).catch((error) => { offline ||= error instanceof ConnectionError; });
+  }
   saveKeptSoon(client);
   return !offline;
 }

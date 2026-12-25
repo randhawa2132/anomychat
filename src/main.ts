@@ -42,7 +42,7 @@ import { decryptMedia, encryptMedia, mediaProof, sameOriginMediaUrl, type Encryp
 import { alertPreferencesChanged, disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
 import { showNativeCall, clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
-import { absorbPrivateMeta, clearPrivateMeta, loadPrivateMeta, migratePlaintextMeta, ownNameSaved, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
+import { absorbPrivateMeta, clearPrivateMeta, keepRoomName, loadPrivateMeta, migratePlaintextMeta, ownNameSaved, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
 import "./style.css";
 
@@ -1407,11 +1407,12 @@ function roomForm(): void {
       if (client !== target) return;
       const roomName = name.value.trim();
       let named = true;
+      if (roomName) keepRoomName(result.room_id, roomName);
       if (roomName) named = await waitForEncryptedRoom(target, result.room_id).then((created) => sendRoomMeta(target, created, { name: roomName })).then(() => true, () => false);
       if (client !== target) return;
       activeRoomId = result.room_id;
       dialog.close();
-      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Encrypted room created, but the name was not saved. Set it in Room details.");
+      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Room created. Others see its name once this device is unlocked with your recovery key.");
       renderApp();
     } catch (error) {
       feedback.textContent = `Could not create room: ${errorMessage(error)}`;
@@ -2725,6 +2726,7 @@ async function lostRecoveryKey(): Promise<void> {
       dialog.close();
       setStatus("Your new recovery key is ready. Save it now.");
       showRecoveryKey(key, "This replaces your old recovery key.");
+      void loadDetails(target);
     } catch (error) {
       failed = true;
       const wrongPassword = (error as { errcode?: string }).errcode === "M_FORBIDDEN";

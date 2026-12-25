@@ -161,7 +161,24 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   const ownName = privatePersonName(ownId);
   if (!name && !topic && !ownName) return;
   await requireKnownIdentities(client, room);
-  await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  // This device does not have to read its own message back to show the name.
+  if (update.name) keepRoomName(room.roomId, update.name);
+  const kept = cache.rooms[room.roomId]?.name;
+  if (kept && !kept.ref && kept.value === name) { kept.ref = [room.roomId, event_id]; save(); }
+}
+
+/** Shows a room name here at once, before it is sent. */
+export function keepRoomName(roomId: string, name: string): void {
+  const value = text(name, 120);
+  if (!value || cache.rooms[roomId]?.name?.value === value) return;
+  cache.rooms[roomId] = { ...cache.rooms[roomId], name: { value, ts: Date.now() } };
+  save();
+}
+
+/** Rooms whose name could not be sent yet. */
+export function unsentRoomNames(): string[] {
+  return Object.keys(cache.rooms).filter((id) => cache.rooms[id].name && !cache.rooms[id].name!.ref);
 }
 
 /** Announces this account's display name, encrypted, in every joined encrypted room. */
