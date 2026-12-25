@@ -1,65 +1,64 @@
-# Security and privacy
+# Your privacy and security
 
-AnomyChat keeps conversations between the people in them. This page explains how, and what you can do to keep your account safe.
+Your chats belong to you and the people you talk to. AnomyChat locks every message on your device before it leaves, and only the people in the chat can open it.
 
-**In short**
+## What we keep private
 
-- Messages, files, room names, display names and calls are end-to-end encrypted. They are locked on your device and opened only on the devices of the people in the chat.
-- The server stores scrambled data. The person who runs it cannot read your chats.
-- Accounts need no phone number or email, and only people the administrator adds can join.
-- There are no adverts and no tracking.
+- **Your messages, photos, files and voice notes.** Only people in the chat can open them.
+- **Your calls.** Voice, video and screen sharing are encrypted from one device to the other.
+- **Your room names and your own name.** The server stores them locked too.
+- **Where your photos were taken.** The app removes the location before sending, unless you choose to send the original.
+- **Your alerts.** They tell you there is a new message, but never show what it says.
 
-AnomyChat is in **beta** and has not had an outside security review yet. The encryption inside it comes from the Matrix project, whose encryption library was [independently audited in 2022](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/).
+You don't give a phone number or an email. There are no adverts, and nobody tracks you. Only people the administrator adds can join.
 
-## What is protected
+## Five easy ways to stay safe
 
-| | How | Who can open it |
-| --- | --- | --- |
-| Messages and reactions | End-to-end encrypted | People in the room |
-| Photos, files and voice notes | Each one is locked with its own key. Photos lose their location and camera details first, unless you choose to send the original. | People in the room |
-| Room names, topics and display names | End-to-end encrypted | People in the room |
-| Voice, video and screen sharing | Encrypted between the people in the call | People in the call |
-| Alerts on your phone or browser | They never contain message text | Only you see names, which your own device adds on Android |
-| Chats saved on your device | Kept encrypted, and erased when you sign out | You |
+1. **Pick a password you don't use anywhere else.** If you think someone knows it, change it in Settings. Your other devices are signed out right away.
+2. **Save your recovery key.** Keep it in a password manager or on paper at home. It brings your older chats back when you get a new phone.
+3. **Check your devices.** Settings → Your devices shows where you are signed in. You can sign out any of them from there.
+4. **Compare emoji with people you know.** If you both see the same ones, you know it's really them.
+5. **Ask when something changes.** If the app says someone's security identity changed, they probably made a new recovery key. Check with them before you accept.
 
-## Keep your account safe
+## Common questions
 
-1. **Use a password you use nowhere else.** If you think someone knows it, change it in Settings. That signs out your other devices.
-2. **Save your recovery key** outside the app, for example in a password manager. It opens your older chats on a new device. Nobody else can look it up or replace it for you.
-3. **Look at Settings → Your devices** now and then, and sign out any device you don't recognise.
-4. **Compare emoji** with the people you talk to, in person or on a call. It confirms you are really talking to them.
-5. **If the app says someone's security identity changed,** ask them directly before you accept. It usually means they made a new recovery key. It can also mean someone else has their password.
+**Can the person who runs the server read my chats?**
+No. The server only holds locked messages. To deliver them, it does need to know usernames, who is in which room, and when messages and calls happen.
 
-## Good to know
+**What if I lose my phone?**
+Sign in on another device and sign the lost one out under Your devices. Your recovery key brings back your older chats.
 
-- **A password alone does not open older chats.** Someone who has it can sign in, see your list of rooms and start over with a new key. That replaces your saved message backup. Your contacts are warned, and sending to that account pauses until they accept.
-- **Lost your recovery key?** A device that is still unlocked can make a new one, and you lose nothing. If every device and the key are gone, older messages cannot be opened again.
-- **Forgot your password?** Ask from the sign-in page. The administrator checks it is you and gives you a temporary one. Your older chats still need your recovery key.
-- **Screenshots:** the Android app blocks them. The iPhone app tells the room. A browser can notice printing and some shortcuts, but not every screenshot.
-- **Disappearing and view-once messages** keep chats tidy, but anyone can still photograph a screen. Your app deletes disappearing messages from the server when it is open.
-- **Calls** connect people directly when possible, so the other person's device can see your network address. Otherwise the call passes through your server, still encrypted.
-- **Blocking** hides someone's messages, calls and invitations from you. They can still read what you write in rooms you share.
-- **Invite links** only let someone ask to join. A room administrator approves each person.
+**What if I lose my recovery key?**
+If you are still signed in and unlocked somewhere, make a new key there and you lose nothing. If not, you can start again with a new key, but older messages stay locked.
 
-## What the server can see
+**What if I forget my password?**
+Ask for help on the sign-in page. Your administrator checks that it's you and gives you a temporary one.
 
-Like any messenger, the server needs some information to deliver messages. Its operator can see usernames, who is in which room, when messages and calls happen, their size, network addresses, and your blocked and muted lists. The operator cannot see what you write, send or say.
+**Can someone take a screenshot?**
+The Android app blocks screenshots. The iPhone app tells the room about them. In a browser, some can be noticed but not all. Anyone can still take a photo of a screen, so share private things with people you trust.
 
-You also rely on the operator to run an unmodified copy of the web app. With AnomyChat, that is someone in your own group instead of a company.
+**Do disappearing messages really disappear?**
+Yes, from the chat and from the server, when the sender's app is open. Someone may have saved a copy before that.
 
-## For server owners
+**Who can join through an invite link?**
+Only people a room administrator approves. The link just lets them ask.
 
-- Use a long, unique administrator password. The admin panel does not have a second sign-in step yet, so you may want to open it only through a VPN.
-- Install updates for the server and AnomyChat, and keep the Android signing key off the server.
-- Keep a backup on another machine, and treat it as private. See [Operations](OPERATIONS.md).
-- Give SSH, Docker and your domain account the same care as the server itself.
+**Has anyone checked the encryption?**
+Yes. AnomyChat uses the Matrix encryption library, which was [checked by independent experts in 2022](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/). AnomyChat itself is in beta and hasn't had its own outside review yet.
 
-## Report a problem
+## If you run the server
 
-Found something that looks wrong? [Open an issue](https://github.com/randhawa2132/anomychat/issues) saying which part it concerns and that you would like to share the details privately. Leave out the details, real messages and passwords.
+- Use a long password for the administrator account, and keep it only for that.
+- Install updates when they come out.
+- Keep a backup in a second place. [Operations](OPERATIONS.md) shows how.
+- Keep the Android signing key somewhere other than the server.
+
+## Found a problem?
+
+[Tell us](https://github.com/randhawa2132/anomychat/issues) which part of the app it's in, and say you'd like to share the details privately. Please leave out passwords and real messages.
 
 <details>
-<summary><strong>Technical details</strong></summary>
+<summary><strong>For technical readers</strong></summary>
 
 - **Messages:** Matrix Rust crypto with `m.megolm.v1.aes-sha2`. The app refuses to send to rooms that are not encrypted. Keys go only to devices their owner has cross-signed. Message keys change daily or every 50 messages.
 - **Names:** room names, topics and display names travel as encrypted events, and readable copies on the server are blanked. Usernames, and names set in other Matrix apps, stay visible to the server. Each account keeps a list of the message IDs that hold names and pictures, so the server can tell which messages those are, but not what they say.
@@ -73,5 +72,8 @@ Found something that looks wrong? [Open an issue](https://github.com/randhawa213
 - **Password help:** the public form gives the same answer for every username, is rate limited, and stores the username, time, status and a request ID.
 - **Administrators** who are members of an encrypted room can read it like any other member. The admin panel leaves the region channels it creates and stays only in announcement rooms.
 - **App updates:** the Android app downloads new versions from your own server, and only when you agree. It checks that each one is newer and signed with the same key, and Android checks the signature again.
+- **Password only:** someone who has just the password cannot open older chats. They can see the room list, and they can start over with a new key, which replaces the saved message backup.
+- **Server trust:** whoever runs the server also delivers the web app, so its users rely on them to keep it unmodified.
+- **Admin panel:** it has no second sign-in step yet. Opening it only through a VPN is a good extra.
 
 </details>
