@@ -13,9 +13,11 @@ test("calls are told apart: missed, answered, declined, unanswered and ringing",
     event("m.call.invite", "@dave", 3000, { call_id: "b", offer: { sdp: "v=0\nm=video 9 X" } }), event("m.call.answer", "@me", 4000, { call_id: "b" }), event("m.call.hangup", "@me", 64_000, { call_id: "b" }),
     event("m.call.invite", "@dave", 65_000, { call_id: "c" }), event("m.call.reject", "@me", 66_000, { call_id: "c" }),
     event("m.call.invite", "@me", 70_000, { call_id: "d" }),
+    event("m.call.invite", "@dave", 80_000, { call_id: "f" }), event("m.call.answer", "@me", 81_000, { call_id: "f" }), event("m.call.hangup", "@dave", 111_000, { call_id: "f", reason: "not_connected" }),
     event("m.call.invite", "@dave", now - 5000, { call_id: "e" }),
   ]), "@me", 0, now).reverse();
-  assert.deepEqual(log.map((call) => call.result), ["missed", "answered", "declined", "no-answer", "ringing"]);
+  assert.deepEqual(log.map((call) => call.result), ["missed", "answered", "declined", "no-answer", "failed", "ringing"]);
+  assert.equal(log[4].length, undefined);
   assert.equal(log[1].length, 60_000);
   assert.equal(log[1].video, true);
   assert.equal(log[3].personId, "@dave");

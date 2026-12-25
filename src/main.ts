@@ -12,7 +12,7 @@ import { CallFeedEvent } from "matrix-js-sdk/lib/webrtc/callFeed";
 import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
-import { callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
+import { notConnected, callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
 import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
 import { syncFetch, syncNow } from "./wake";
 import { flipButton, mirrorOwn, noPlaceholder, resetCamera } from "./camera";
@@ -2158,6 +2158,9 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   let connectedAt: number | null = null;
   let note = "";
   let mediaError: unknown;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  /** Someone answered, but no sound path was found. The reason keeps it out of the call times. */
+  const hangUp = () => call.hangup((connectedAt === null && call.state === CallState.Connecting ? notConnected : CallErrorCode.UserHangup) as CallErrorCode, false);
   let noteUntil = 0;
   /** Shows a short message, then returns to the call's state. */
   const say = (text: string) => { note = text; noteUntil = Date.now() + 4000; feedback.textContent = text; };
@@ -2264,7 +2267,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     stopRingtone();
     ringButton.hidden = true;
     if (incoming && call.state === CallState.Ringing) { call.reject(); stopOtherRinging(); }
-    else call.hangup(CallErrorCode.UserHangup, false);
+    else hangUp();
     dialog.close();
   });
   const callClient = client;
@@ -2287,7 +2290,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     },
     // Closing and reopening puts this window above the other call.
     raise: () => { if (dialog.isConnected && openCalls().some((item) => item !== view)) openCallWindow(dialog); },
-    end: () => { if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false); finish(); },
+    end: () => { if (call.state !== CallState.Ended) hangUp(); finish(); },
     refresh: () => {
       const held = view.held();
       const other = otherCall(view);
@@ -2412,7 +2415,10 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
     if (state === CallState.Ended) { ended(); return; }
     if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); showPictures(); callConnected(); keepQuiet(); }
-    else if (state === CallState.Connecting && connectedAt === null) feedback.textContent = "Connecting…";
+    else if (state === CallState.Connecting && connectedAt === null) {
+      feedback.textContent = "Connecting…";
+      giveUp ??= setTimeout(() => { if (connectedAt === null && call.state !== CallState.Ended) hangUp(); }, 30_000);
+    }
     callsChanged();
     refreshMedia();
   });
@@ -2426,8 +2432,9 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   const ended = () => {
     const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
     clearInterval(quiet);
+    clearTimeout(giveUp);
     if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
-    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneProblem(mediaError) : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
+    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneProblem(mediaError) : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : (call.hangupReason as string) === notConnected ? "The call could not connect. Check the internet on both sides, then try again." : declined ? `${person} declined or is on another call` : "Call ended");
     finish();
   };
   // Both people called at once: the library continues with the other call.
@@ -2438,7 +2445,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     if (incoming && call.state === CallState.Ringing) call.reject();
-    else if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
+    else if (call.state !== CallState.Ended) hangUp();
     finish();
   });
   addCall(view);
@@ -3431,6 +3438,7 @@ function callSign(call: CallRecord): IconName {
 
 function callSummary(call: CallRecord): string {
   const kind = call.people ? "Group" : call.video ? "Video" : "Voice";
+  if (call.result === "failed") return `${kind} · Could not connect`;
   if (call.result === "answered") return `${kind} · ${call.length === undefined ? "Answered" : callTime(call.length)}`;
   return `${kind} · ${call.result === "missed" ? "Missed" : call.result === "declined" ? "Declined" : call.result === "no-answer" ? "No answer" : call.people ? "In progress" : "Ringing"}`;
 }
