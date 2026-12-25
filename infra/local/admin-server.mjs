@@ -319,9 +319,9 @@ const server = createServer(async (request, response) => {
       return response.end();
     }
     if (path === "/_account/key-reset" && request.method === "POST") {
-      const { userId, allowed } = await keyAccess(matrix, bearer(request));
-      if (!allowed) await askForReset(userId);
-      return reply(response, 200, { allowed }, anyOrigin);
+      const { userId, deviceId, allowed } = await keyAccess(matrix, bearer(request));
+      const code = allowed ? undefined : await askForReset(userId, deviceId);
+      return reply(response, 200, { allowed, code }, anyOrigin);
     }
     if (request.method === "GET" && path === "/") return await serveFile(response, "admin.html", "text/html; charset=utf-8");
     if (request.method === "GET" && path === "/admin.js") return await serveFile(response, "admin.js", "text/javascript; charset=utf-8");
@@ -391,10 +391,12 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === "GET" && path === "/api/key-resets") return reply(response, 200, { requests: await waitingResets() });
     if (request.method === "POST" && ["/api/key-resets/allow", "/api/key-resets/refuse"].includes(path)) {
-      const { userId } = await requestBody(request);
+      const { code } = await requestBody(request);
       const allow = path.endsWith("/allow");
+      const userId = (await waitingResets()).find((item) => item.code === code)?.userId;
+      if (!userId) throw new RequestError(404, "Request was not found.");
       if (allow) await memberAccount(session, userId);
-      await (allow ? allowReset : refuseReset)(userId);
+      await (allow ? allowReset : refuseReset)(code);
       await audit(session.userId, allow ? "allow-key-reset" : "refuse-key-reset", userId);
       return reply(response, 200, { ok: true });
     }

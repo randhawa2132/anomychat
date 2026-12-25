@@ -72,7 +72,7 @@ Yes. AnomyChat uses the Matrix encryption library, which was [checked by indepen
 - **Password help:** the public form gives the same answer for every username, is rate limited, and stores the username, time, status and a request ID.
 - **Administrators** who are members of an encrypted room can read it like any other member. The admin panel leaves the region channels it creates and stays only in announcement rooms.
 - **App updates:** the Android app downloads new versions from your own server, and only when you agree. It checks that each one is newer and signed with the same key, and Android checks the signature again.
-- **Password only:** someone who has just the password cannot open older chats. They can see the room list. They cannot replace the account's keys or its saved message backup: the server allows that only from a device the account has signed, or once within 24 hours after an administrator agrees. Every sign-in gets a new device ID, so a trusted one cannot be reused.
+- **Password only:** someone who has just the password cannot open older chats. They can see the room list. They cannot replace the account's keys or its saved message backup: the server allows that only from a device the account has signed, or once, within 24 hours, from the one device an administrator has allowed. Every sign-in gets a new device ID, so a trusted one cannot be reused.
 - **Server trust:** whoever runs the server also delivers the web app, so its users rely on them to keep it unmodified.
 - **Admin panel:** it has no second sign-in step yet. Opening it only through a VPN is a good extra.
 

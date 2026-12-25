@@ -121,12 +121,12 @@ You can also share an **invite link**: open the room's menu, choose **Invite** a
 
 ### When someone lost their recovery key
 
-If they have no unlocked device left, they press **Lost your recovery key? → Start over** in the app. Their request appears in the admin panel under **Password help**. Check that it is really them, then press **Allow**. They have 24 hours to press **Start over** again.
+If they have no unlocked device left, they press **Lost your recovery key? → Start over** in the app. The app shows a 6-digit code, and the request appears in the admin panel under **Password help**. Ask for the code in person or by phone, and press **Allow** next to that same code. They have 24 hours to press **Start over** again on that device.
 
 Is it your own administrator account? Then allow it on the server itself, in the AnomyChat folder:
 
 ```sh
-cd infra/server && docker compose exec admin node infra/local/key-resets.mjs allow YOUR_USERNAME
+cd infra/server && docker compose exec admin node infra/local/key-resets.mjs allow CODE
 ```
 
 ### Removing a person or a room

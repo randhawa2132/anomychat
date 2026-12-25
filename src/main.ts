@@ -2800,8 +2800,11 @@ async function lostRecoveryKey(): Promise<void> {
     submit.disabled = true;
     feedback.textContent = "Making a new recovery key…";
     try {
-      if (!nothingLost && !await keyResetAllowed(target)) {
-        feedback.textContent = "We asked your administrator. Tell them it was you. Once they allow it, come back within 24 hours and press Start over again.";
+      const reset = nothingLost ? { allowed: true } : await keyResetAllowed(target);
+      if (!reset.allowed) {
+        feedback.textContent = reset.code
+          ? `We asked your administrator. Tell them this code: ${reset.code}. Once they allow it, press Start over again on this device within 24 hours.`
+          : "Too many people are waiting. Ask your administrator to clear the list, then try again.";
         submit.disabled = false;
         return;
       }

@@ -32,23 +32,31 @@ test("only a device signed by its owner may change keys", async () => {
   assert.equal(await allowed({ device: "LAPTOP", masterKey: null }), true, "a new account has no keys yet");
 });
 
-test("a permission is asked for, given, and covers one reset", async () => {
-  await askForReset(user);
-  await askForReset(user);
-  assert.deepEqual((await waitingResets()).map((item) => item.userId), [user]);
+test("a permission covers one reset by the device that asked", async () => {
+  const code = await askForReset(user, "LAPTOP");
+  assert.match(code, /^\d{6}$/);
+  assert.equal(await askForReset(user, "LAPTOP"), code);
+  const thief = await askForReset(user, "THIEF");
+  assert.deepEqual((await waitingResets()).map((item) => item.code), [code, thief]);
   assert.equal(await allowed({ device: "LAPTOP" }), false, "asking is not enough");
-  await allowReset(user);
-  assert.deepEqual(await waitingResets(), []);
+  assert.equal(await allowReset(code), user);
+  assert.deepEqual(await waitingResets(), [], "the other request is dropped");
+  assert.equal(await allowed({ device: "THIEF" }), false, "another device cannot use it");
   assert.equal(await allowed({ device: "LAPTOP" }), true);
   assert.equal(await allowed({ device: "LAPTOP", masterKey: "master2" }), false, "the keys were replaced");
-  assert.equal(await resetAllowed(user, "master1"), false);
+  assert.equal(await resetAllowed(user, "LAPTOP", "master1"), false);
 });
 
-test("a refused or old request gives nothing", async (t) => {
-  await askForReset(user);
-  await refuseReset(user);
-  assert.equal(await resetAllowed(user, "master1"), false);
-  await allowReset(user);
+test("refused, unknown and old requests give nothing", async (t) => {
+  assert.equal(await refuseReset(await askForReset(user, "LAPTOP")), user);
+  assert.equal(await allowReset("000000x"), null);
+  assert.equal(await resetAllowed(user, "LAPTOP", "master1"), false);
+  await allowReset(await askForReset(user, "LAPTOP"));
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 25 * 60 * 60 * 1000 });
-  assert.equal(await resetAllowed(user, "master1"), false);
+  assert.equal(await resetAllowed(user, "LAPTOP", "master1"), false);
+});
+
+test("one account cannot fill the list", async () => {
+  for (let n = 0; n < 25; n++) await askForReset(user, `D${n}`);
+  assert.equal((await waitingResets()).length, 20);
 });

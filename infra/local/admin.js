@@ -218,15 +218,15 @@ function renderRequests(requests, keyResets) {
   const waiting = requests.length + keyResets.length;
   $("request-count").textContent = waiting || "";
   $("request-count").className = waiting ? "waiting" : "";
-  const decide = async (choice, userId) => {
-    await api(`/api/key-resets/${choice}`, { userId });
+  const decide = async (choice, { userId, code }) => {
+    await api(`/api/key-resets/${choice}`, { code });
     notice(choice === "allow" ? `${username(userId)} can make a new key in the next 24 hours.` : `Refused ${username(userId)}.`);
     await refresh();
   };
-  fill("key-resets", keyResets.map(({ userId, at }) => listItem(username(userId)[0], username(userId), make("small", "", `Asked ${when(at)}`), [
-    button("Allow", "", () => decide("allow", userId)),
+  fill("key-resets", keyResets.map((request) => listItem(username(request.userId)[0], username(request.userId), make("small", "", `Code ${request.code} · asked ${when(request.at)}`), [
+    button("Allow", "", () => decide("allow", request)),
     " ",
-    button("Refuse", "secondary", () => decide("refuse", userId)),
+    button("Refuse", "secondary", () => decide("refuse", request)),
   ])), "Nobody is waiting.");
   fill("password-requests", requests.map((request) => listItem(username(request.userId)[0], username(request.userId), make("small", "", `Asked ${when(request.at)}`), [
     button("Reset", "", () => resetPassword(request)),
