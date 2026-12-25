@@ -1,0 +1,87 @@
+// Messages for when there is no internet. Other phones pass them on without being able to read them.
+// Packet: version (1 byte), hops left (1), nonce (12), then the encrypted message.
+const version = 1;
+const maxHops = 7;
+const headerBytes = 14;
+const signatureBytes = 64;
+const maxAgeMs = 24 * 60 * 60_000;
+const maxClockSkewMs = 10 * 60_000;
+export const maxEmergencyText = 500;
+export const maxPacketBytes = 4096;
+
+const aes = "AES-GCM";
+const ecdsa = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+
+/** `people` holds each member's public signing key, received as an encrypted message while online. */
+export type EmergencyRoom = { roomId: string; key: CryptoKey; people: Map<string, CryptoKey> };
+export type EmergencyMessage = { id: string; roomId: string; sender: string; at: number; text: string };
+
+export const newSigner = (): Promise<CryptoKeyPair> => crypto.subtle.generateKey(ecdsa, false, ["sign", "verify"]);
+export const readSigner = (raw: BufferSource): Promise<CryptoKey> => crypto.subtle.importKey("raw", raw, ecdsa, true, ["verify"]);
+export const readRoomKey = (raw: BufferSource): Promise<CryptoKey> => crypto.subtle.importKey("raw", raw, aes, false, ["encrypt", "decrypt"]);
+
+/** Ties a message to its room, so it cannot be moved to another one. */
+const roomLabel = (roomId: string) => new TextEncoder().encode(`${version} ${roomId}`);
+
+function signedPart(roomId: string, nonce: Uint8Array, body: Uint8Array): Uint8Array<ArrayBuffer> {
+  return new Uint8Array([...nonce, ...roomLabel(roomId), 0, ...body]);
+}
+
+/** The same message keeps its id on every phone it passes. */
+export function packetId(packet: Uint8Array): string {
+  return [...packet.subarray(2, headerBytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function seal(room: EmergencyRoom, sender: string, signer: CryptoKey, text: string, at = Date.now()): Promise<Uint8Array> {
+  if (!text || text.length > maxEmergencyText) throw new Error(`Emergency messages can have up to ${maxEmergencyText} characters.`);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const body = new TextEncoder().encode(JSON.stringify([sender, at, text]));
+  const signature = new Uint8Array(await crypto.subtle.sign(ecdsa, signer, signedPart(room.roomId, nonce, body)));
+  const secret = await crypto.subtle.encrypt({ name: aes, iv: nonce, additionalData: roomLabel(room.roomId) }, room.key, new Uint8Array([...signature, ...body]));
+  return new Uint8Array([version, maxHops, ...nonce, ...new Uint8Array(secret)]);
+}
+
+/** Reads a message for one of your rooms. Null when it is for others, forged or too old. */
+export async function open(packet: Uint8Array, rooms: EmergencyRoom[], now = Date.now()): Promise<EmergencyMessage | null> {
+  if (!wellFormed(packet)) return null;
+  const nonce = packet.slice(2, headerBytes);
+  // Packets do not say which room they are for, so nearby phones cannot tell either.
+  for (const room of rooms) {
+    const plain = await crypto.subtle.decrypt({ name: aes, iv: nonce, additionalData: roomLabel(room.roomId) }, room.key, packet.slice(headerBytes)).catch(() => null);
+    if (!plain) continue;
+    const signature = new Uint8Array(plain, 0, Math.min(signatureBytes, plain.byteLength));
+    const body = new Uint8Array(plain).slice(signatureBytes);
+    let content: unknown;
+    try { content = JSON.parse(new TextDecoder().decode(body)); } catch { return null; }
+    if (!Array.isArray(content)) return null;
+    const [sender, at, text] = content as unknown[];
+    if (typeof sender !== "string" || typeof at !== "number" || typeof text !== "string" || !text || text.length > maxEmergencyText) return null;
+    if (!(at > now - maxAgeMs && at < now + maxClockSkewMs)) return null;
+    const person = room.people.get(sender);
+    if (!person || !await crypto.subtle.verify(ecdsa, person, signature, signedPart(room.roomId, nonce, body))) return null;
+    return { id: packetId(packet), roomId: room.roomId, sender, at, text };
+  }
+  return null;
+}
+
+function wellFormed(packet: Uint8Array): boolean {
+  return packet[0] === version && packet[1] <= maxHops && packet.length > headerBytes + signatureBytes && packet.length <= maxPacketBytes;
+}
+
+/** The copy to pass on, or null when it has travelled far enough. */
+export function passOn(packet: Uint8Array): Uint8Array | null {
+  if (!wellFormed(packet) || packet[1] < 1) return null;
+  const copy = packet.slice();
+  copy[1]--;
+  return copy;
+}
+
+const seen = new Set<string>();
+/** True the first time a packet arrives, so it is shown and passed on once. */
+export function firstTime(packet: Uint8Array): boolean {
+  const id = packetId(packet);
+  if (seen.has(id)) return false;
+  seen.add(id);
+  if (seen.size > 5000) seen.delete(seen.values().next().value!);
+  return true;
+}
