@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { isIPv6 } from "node:net";
 import { promisify } from "node:util";
 import { memberId } from "./member-id.mjs";
+import { allowReset, askForReset, keyAccess, notAllowed, refuseReset, waitingResets } from "./key-resets.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(directory, "..", "..");
@@ -203,11 +204,32 @@ async function revokeOldPanelDevices(login) {
 
 function sameOrigin(request, path) {
   if (!(["POST", "PUT", "PATCH", "DELETE"].includes(request.method))) return;
-  // This endpoint has no session cookie or secrets; native apps may call it cross-origin.
-  if (path === "/_account/password-requests") return;
+  // These never use the panel's cookie; native apps may call them cross-origin.
+  if (path === "/_account/password-requests" || path === "/_account/key-reset" || loginPath.test(path)) return;
   const origin = request.headers.origin;
   const expected = request.headers.host === publicHost ? `https://${publicHost}` : `http://${request.headers.host}`;
   if (origin !== expected) throw new RequestError(403, "Request origin is not allowed.");
+}
+
+const loginPath = /^\/_matrix\/client\/.*\/login\/?$/;
+const anyOrigin = { "Access-Control-Allow-Origin": "*" };
+function bearer(request) {
+  const token = /^Bearer (\S+)$/i.exec(request.headers.authorization || "")?.[1];
+  if (!token) throw new RequestError(401, "Sign in first.");
+  return token;
+}
+
+/** Passes a sign-in on, always as a new device: a reused device ID would inherit that device's trust. */
+async function login(request, response) {
+  const { device_id: _deviceId, ...body } = await requestBody(request, 65536);
+  const result = await fetch(new URL("/_matrix/client/v3/login", homeserver), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Forwarded-For": clientAddress(request), "X-Forwarded-Proto": "https", "User-Agent": request.headers["user-agent"] || "" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  const wait = result.headers.get("retry-after");
+  return reply(response, result.status, await result.json(), { ...anyOrigin, ...(wait ? { "Retry-After": wait } : {}) });
 }
 
 /** A member account on this server that the administrator may change. */
@@ -286,6 +308,21 @@ const server = createServer(async (request, response) => {
       }
       return reply(response, 200, passwordRequestResponse, { "Access-Control-Allow-Origin": "*" });
     }
+    if (loginPath.test(path) && request.method === "POST") return await login(request, response);
+    // Caddy asks here before any request that replaces or removes an account's keys.
+    if (path === "/_internal/key-guard") {
+      if ((await keyAccess(matrix, bearer(request))).allowed) return reply(response, 200, {});
+      return reply(response, 403, { errcode: notAllowed, error: "Your administrator must allow a new recovery key first." }, anyOrigin);
+    }
+    if (path === "/_account/key-reset" && request.method === "OPTIONS") {
+      response.writeHead(204, { ...anyOrigin, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "authorization, content-type" });
+      return response.end();
+    }
+    if (path === "/_account/key-reset" && request.method === "POST") {
+      const { userId, allowed } = await keyAccess(matrix, bearer(request));
+      if (!allowed) await askForReset(userId);
+      return reply(response, 200, { allowed }, anyOrigin);
+    }
     if (request.method === "GET" && path === "/") return await serveFile(response, "admin.html", "text/html; charset=utf-8");
     if (request.method === "GET" && path === "/admin.js") return await serveFile(response, "admin.js", "text/javascript; charset=utf-8");
     if (request.method === "GET" && path === "/admin.css") return await serveFile(response, "admin.css", "text/css; charset=utf-8");
@@ -351,6 +388,15 @@ const server = createServer(async (request, response) => {
     if (request.method === "GET" && path === "/api/me") return reply(response, 200, { userId: session.userId });
     if (request.method === "GET" && path === "/api/password-requests") {
       return reply(response, 200, { requests: passwordRequests.filter((item) => item.state === "pending").reverse() });
+    }
+    if (request.method === "GET" && path === "/api/key-resets") return reply(response, 200, { requests: await waitingResets() });
+    if (request.method === "POST" && ["/api/key-resets/allow", "/api/key-resets/refuse"].includes(path)) {
+      const { userId } = await requestBody(request);
+      const allow = path.endsWith("/allow");
+      if (allow) await memberAccount(session, userId);
+      await (allow ? allowReset : refuseReset)(userId);
+      await audit(session.userId, allow ? "allow-key-reset" : "refuse-key-reset", userId);
+      return reply(response, 200, { ok: true });
     }
     if (request.method === "POST" && path === "/api/password-requests/dismiss") {
       const body = await requestBody(request);

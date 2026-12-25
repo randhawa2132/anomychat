@@ -119,6 +119,16 @@ You can also share an **invite link**: open the room's menu, choose **Invite** a
 - **Two people cannot have the same username.** The server refuses a name that is taken.
 - **Two people can show the same display name**, for example two people called Sam. Each account therefore has its own **ID**, such as `7K3M-Q9XD`. It never changes. People see theirs in **Settings**, everyone's are in **Room details**, and you can search by ID in the admin panel.
 
+### When someone lost their recovery key
+
+If they have no unlocked device left, they press **Lost your recovery key? → Start over** in the app. Their request appears in the admin panel under **Password help**. Check that it is really them, then press **Allow**. They have 24 hours to press **Start over** again.
+
+Is it your own administrator account? Then allow it on the server itself, in the AnomyChat folder:
+
+```sh
+cd infra/server && docker compose exec admin node infra/local/key-resets.mjs allow YOUR_USERNAME
+```
+
 ### Removing a person or a room
 
 In the admin panel, open **People** or **Rooms**, press the name, then **Delete**. This cannot be undone.
