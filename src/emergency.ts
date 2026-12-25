@@ -9,6 +9,8 @@ const maxClockSkewMs = 10 * 60_000;
 export const maxEmergencyText = 500;
 export const maxPacketBytes = 4096;
 
+import { sha256 } from "@noble/hashes/sha2.js";
+
 const aes = "AES-GCM";
 const ecdsa = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
 
@@ -27,9 +29,12 @@ function signedPart(roomId: string, nonce: Uint8Array, body: Uint8Array): Uint8A
   return new Uint8Array([...nonce, ...roomLabel(roomId), 0, ...body]);
 }
 
-/** The same message keeps its id on every phone it passes. */
+export const toBase64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
+export const fromBase64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+
+/** The same message keeps its id on every phone it passes. A changed copy gets another id, so it cannot block the real one. */
 export function packetId(packet: Uint8Array): string {
-  return [...packet.subarray(2, headerBytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [...sha256(packet.subarray(2)).subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export async function seal(room: EmergencyRoom, sender: string, signer: CryptoKey, text: string, at = Date.now()): Promise<Uint8Array> {
@@ -64,7 +69,7 @@ export async function open(packet: Uint8Array, rooms: EmergencyRoom[], now = Dat
   return null;
 }
 
-function wellFormed(packet: Uint8Array): boolean {
+export function wellFormed(packet: Uint8Array): boolean {
   return packet[0] === version && packet[1] <= maxHops && packet.length > headerBytes + signatureBytes && packet.length <= maxPacketBytes;
 }
 
@@ -76,12 +81,17 @@ export function passOn(packet: Uint8Array): Uint8Array | null {
   return copy;
 }
 
-const seen = new Set<string>();
-/** True the first time a packet arrives, so it is shown and passed on once. */
-export function firstTime(packet: Uint8Array): boolean {
-  const id = packetId(packet);
-  if (seen.has(id)) return false;
-  seen.add(id);
-  if (seen.size > 5000) seen.delete(seen.values().next().value!);
-  return true;
+/** Remembers packets. `first` is true the first time one arrives, so it is shown and passed on once. */
+export function packetMemory(): { add: (id: string) => void; first: (packet: Uint8Array) => boolean } {
+  const seen = new Set<string>();
+  return {
+    add: (id) => void seen.add(id),
+    first(packet) {
+      const id = packetId(packet);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      if (seen.size > 5000) seen.delete(seen.values().next().value!);
+      return true;
+    },
+  };
 }

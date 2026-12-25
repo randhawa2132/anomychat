@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { firstTime, maxEmergencyText, newSigner, open, passOn, readRoomKey, readSigner, seal } from "../src/emergency.ts";
+import { maxEmergencyText, packetMemory, newSigner, open, passOn, readRoomKey, readSigner, seal } from "../src/emergency.ts";
 
 const key = () => readRoomKey(crypto.getRandomValues(new Uint8Array(32)));
 const ann = await newSigner();
@@ -38,6 +38,7 @@ test("old, future, broken and oversized packets are ignored", async () => {
 });
 
 test("a packet stops after seven hops, stays readable, and counts once", async () => {
+  const firstTime = packetMemory().first;
   let packet = await send("pass it on");
   assert.ok(firstTime(packet));
   for (let hop = 0; hop < 7; hop++) { packet = passOn(packet); assert.ok(!firstTime(packet)); }
