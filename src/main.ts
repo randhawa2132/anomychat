@@ -4572,7 +4572,9 @@ function renderApp(): void {
   if (sameSection) for (const [part, top] of scrolled) { const box = top && root!.querySelector(part); if (box) box.scrollTop = top; }
   const timeline = root!.querySelector<HTMLElement>(".timeline");
   if (timeline) {
-    const distance = previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
+    // Sending always shows the message you just sent.
+    const sent = timeline.querySelector(".message-enter.own");
+    const distance = !sent && previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
     timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - distance;
     const latest = element("button", "jump-latest");
     latest.type = "button";
