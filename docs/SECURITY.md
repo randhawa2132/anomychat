@@ -16,7 +16,7 @@ You don't give a phone number or an email. There are no adverts, and nobody trac
 
 1. **Pick a password you don't use anywhere else.** If you think someone knows it, change it in Settings. Your other devices are signed out right away.
 2. **Save your recovery key.** Keep it in a password manager or on paper at home. It brings your older chats back when you get a new phone.
-3. **Check your devices.** When someone signs in to your account, your other devices ask "Was this you?" Press **No** if it wasn't. Settings → Your devices shows where you are signed in. You can sign out any of them from there.
+3. **Check your devices.** Your other devices tell you when a new one signs in, and you can sign it out right there. Settings → Your devices shows where you are signed in. You can sign out any of them from there.
 4. **Compare emoji with people you know.** If you both see the same ones, you know it's really them.
 5. **Ask when something changes.** If the app says someone's security identity changed, they probably made a new recovery key. Check with them before you accept.
 

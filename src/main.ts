@@ -1927,7 +1927,7 @@ const lookForSignIns = () => { if (client && !document.hidden) void checkNewSign
 setInterval(lookForSignIns, 5 * 60_000);
 document.addEventListener("visibilitychange", lookForSignIns);
 
-/** Asks "Was this you?" once for every device that signed in since this one. */
+/** Tells the owner once about every device that signed in since this one. */
 async function checkNewSignIns(target: MatrixClient): Promise<void> {
   const session = currentSession;
   if (!session || client !== target) return;
@@ -1947,13 +1947,13 @@ async function checkNewSignIns(target: MatrixClient): Promise<void> {
       return;
     }
     const answered = () => { save([...devices.map((device) => device.device_id).filter((id) => known.includes(id)), added.device_id]); dialog.close(); };
-    const dialog = recoveryDialog("New sign-in. Was this you?");
+    const dialog = recoveryDialog("New device signed in");
     const name = added.display_name || "Unnamed device";
-    dialog.append(element("p", "", `${name} signed in to your account${added.last_seen_ts ? ` (last active ${new Date(added.last_seen_ts).toLocaleString()})` : ""}.`));
-    const yes = element("button", "primary", "Yes, it was me");
+    dialog.append(element("p", "", `${name} signed in to your account${added.last_seen_ts ? ` (last active ${new Date(added.last_seen_ts).toLocaleString()})` : ""}. If you do not recognize it, sign it out.`));
+    const yes = element("button", "primary", "It's mine");
     yes.type = "button";
     yes.addEventListener("click", () => { answered(); void checkNewSignIns(target); });
-    const no = element("button", "danger-button", "No, sign it out");
+    const no = element("button", "danger-button", "Sign it out");
     no.type = "button";
     // Asked again next time unless the device is really gone.
     no.addEventListener("click", () => { dialog.close(); signOutDevices([added.device_id], name, () => { changePasswordNow(); void checkNewSignIns(target); }); });
