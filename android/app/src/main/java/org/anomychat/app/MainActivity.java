@@ -30,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UpdatePlugin.class);
         registerPlugin(FilesPlugin.class);
         registerPlugin(PhonePlugin.class);
+        registerPlugin(NearbyPlugin.class);
         super.onCreate(savedInstanceState);
         // Blocks screenshots, screen recording and the recent-apps preview.
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
