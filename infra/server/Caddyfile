@@ -19,7 +19,28 @@
         reverse_proxy push:3000
     }
 
-    handle /_account/password-requests {
+    # Signing in always makes a new device, so nobody can take over a trusted one.
+    @login {
+        method POST
+        path_regexp ^/_matrix/client/.*/login/?$
+    }
+    handle @login {
+        reverse_proxy admin:5174
+    }
+
+    # Replacing an account's keys needs a trusted device or the administrator's permission.
+    @keys {
+        not method GET HEAD OPTIONS
+        path_regexp ^/_matrix/client/.*(/keys/device_signing/|/room_keys/|/account_data/m\.(cross_signing|secret_storage|megolm_backup))
+    }
+    handle @keys {
+        forward_auth admin:5174 {
+            uri /_internal/key-guard
+        }
+        reverse_proxy synapse:8008
+    }
+
+    handle /_account/* {
         reverse_proxy admin:5174
     }
 

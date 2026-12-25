@@ -12,7 +12,7 @@ import { CallFeedEvent } from "matrix-js-sdk/lib/webrtc/callFeed";
 import { CallErrorCode, CallParty, CallState } from "matrix-js-sdk/lib/webrtc/call";
 import { CallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/callEventHandler";
 import { GroupCallEventHandlerEvent } from "matrix-js-sdk/lib/webrtc/groupCallEventHandler";
-import { callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
+import { notConnected, callLog, dayName, groupCallLog, groupCalls, timeAgo, unreadIn, type CallRecord, type Capture, type Unread } from "./activity";
 import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
 import { syncFetch, syncNow } from "./wake";
 import { flipButton, mirrorOwn, noPlaceholder, resetCamera } from "./camera";
@@ -34,7 +34,7 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
 import { changedIdentities, acceptIdentity, requireKnownIdentities } from "./identity";
-import { recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
+import { keyResetAllowed, recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
 import { linkParts } from "./links";
 import { addPending, dropPending, duePending } from "./expiry";
@@ -42,7 +42,7 @@ import { decryptMedia, encryptMedia, mediaProof, sameOriginMediaUrl, type Encryp
 import { alertPreferencesChanged, disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
 import { showNativeCall, clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
-import { absorbPrivateMeta, clearPrivateMeta, loadPrivateMeta, migratePlaintextMeta, ownNameSaved, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
+import { absorbPrivateMeta, clearPrivateMeta, keepRoomName, loadPrivateMeta, migratePlaintextMeta, ownNameSaved, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
 import "./style.css";
 
@@ -325,6 +325,10 @@ const pictureUrls = new Map<string, string>();
 const maxPictures = 300;
 const maxPictureBytes = 5 * 1024 * 1024;
 const openingOnce = new Set<string>();
+// Kept after a photo leaves the cache, so its place in the chat keeps its size.
+const photoSizes = new Map<string, [width: number, height: number]>();
+const triedPhotos = new Set<string>();
+const maxAutomaticPhotoBytes = 10 * 1024 * 1024;
 // Event ids whose object URL an open dialog still needs.
 const pinnedMedia = new Set<string>();
 let viewedOnceIds: string[] = [];
@@ -611,6 +615,8 @@ function clearMediaUrls(): void {
   mediaNodes.clear();
   mediaCacheBytes = 0;
   loadingPictures.clear();
+  photoSizes.clear();
+  triedPhotos.clear();
   pictureTries.clear();
 }
 
@@ -833,7 +839,8 @@ function setStatus(message: string): void {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  // The library adds its own name, the status code and the web address.
+  return (error instanceof Error ? error.message : String(error)).replace(/^\w*Error: (\[\d+\] )?/, "").replace(/ \(https?:[^)]*\)$/, "");
 }
 
 function loginErrorMessage(error: unknown): string {
@@ -1038,6 +1045,13 @@ async function connect(session: SavedSession): Promise<void> {
       },
     },
   });
+  // The library keeps repeating a microphone error until it forgets the failed request.
+  const media = next.getMediaHandler();
+  const askForMedia = media.getUserMediaStream.bind(media);
+  media.getUserMediaStream = (...wanted) => askForMedia(...wanted).catch((error) => {
+    (media as unknown as { getMediaStreamPromise?: unknown }).getMediaStreamPromise = undefined;
+    throw error;
+  });
   // Private windows may refuse storage; the app then works online only.
   await store.startup().catch(() => {});
   // Keep each device's keys across refreshes without opening another device's store.
@@ -1074,7 +1088,7 @@ async function connect(session: SavedSession): Promise<void> {
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
-    if (state === "PREPARED") { if (!readyForAlerts) { void loadDetails(next); void refreshRecoveryState(next); if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadPreferences(next); }
+    if (state === "PREPARED") { if (!readyForAlerts) { void loadDetails(next); void refreshRecoveryState(next); if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); void checkNewSignIns(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -1132,6 +1146,7 @@ async function connect(session: SavedSession): Promise<void> {
   for (const event of [CryptoEvent.DevicesUpdated, CryptoEvent.UserTrustStatusChanged, CryptoEvent.KeysChanged] as const) {
     next.on(event, () => { if (client === next) scheduleTrustRefresh(); });
   }
+  next.on(CryptoEvent.DevicesUpdated, (users) => { if (readyForAlerts && users.includes(session.userId)) void checkNewSignIns(next); });
   next.on(GroupCallEventHandlerEvent.Ended, renderFromSync);
   const liveCalls = new Set<string>();
   next.on(GroupCallEventHandlerEvent.Incoming, (call) => {
@@ -1174,6 +1189,15 @@ async function connect(session: SavedSession): Promise<void> {
   void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
   void nameThisDevice(next, session.deviceId).catch(() => {});
   void offerUpdate();
+  void offerFullScreenCalls();
+}
+
+/** Without this Android permission a locked phone rings but does not show who is calling. Asked once; Settings keeps the button. */
+async function offerFullScreenCalls(): Promise<void> {
+  const asked = storageKey("full-screen-asked-v1");
+  if (!nativePushAvailable() || localStorage.getItem(asked) || !await fullScreenCallsBlocked().catch(() => false) || document.querySelector("dialog[open]")) return;
+  localStorage.setItem(asked, "yes");
+  if (await confirmAction("Show calls on the lock screen?", "Android needs your permission to show who is calling while the phone is locked. Turn on the switch for AnomyChat on the next screen.", "Continue")) void openFullScreenSettings();
 }
 
 let updateCheckedAt = 0;
@@ -1384,11 +1408,12 @@ function roomForm(): void {
       if (client !== target) return;
       const roomName = name.value.trim();
       let named = true;
+      if (roomName) keepRoomName(result.room_id, roomName);
       if (roomName) named = await waitForEncryptedRoom(target, result.room_id).then((created) => sendRoomMeta(target, created, { name: roomName })).then(() => true, () => false);
       if (client !== target) return;
       activeRoomId = result.room_id;
       dialog.close();
-      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Encrypted room created, but the name was not saved. Set it in Room details.");
+      setStatus(named ? known ? "Encrypted room created" : unknownInvite : "Room created. Others see its name once this device is unlocked with your recovery key.");
       renderApp();
     } catch (error) {
       feedback.textContent = `Could not create room: ${errorMessage(error)}`;
@@ -1518,11 +1543,12 @@ function inviteLinkPanel(target: MatrixClient, room: Room): HTMLElement | null {
 }
 
 const unknownInvite = "Invitation sent. If they don't receive it, check the spelling of the username.";
-/** The server only confirms accounts you share a room with, so a refusal is not an error. */
+/** The server hides strangers, and has no profile for people whose name is encrypted, so neither answer is an error. */
 async function accountKnown(target: MatrixClient, userId: string): Promise<boolean> {
+  if (target.getRooms().some((room) => room.getMember(userId)?.membership === "join")) return true;
   try { await target.getProfileInfo(userId); return true; }
   catch (error) {
-    if ((error as { errcode?: string }).errcode === "M_FORBIDDEN") return false;
+    if (["M_FORBIDDEN", "M_NOT_FOUND"].includes((error as { errcode?: string }).errcode ?? "")) return false;
     throw error;
   }
 }
@@ -1857,8 +1883,88 @@ async function showDevices(): Promise<void> {
   } catch (error) { status.textContent = `Could not load devices: ${errorMessage(error)}`; }
 }
 
+function changePasswordForm(): HTMLFormElement {
+  const passwordForm = element("form", "display-name-form");
+  const passwordFields: HTMLInputElement[] = [];
+  for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
+    const fieldLabel = element("label", "field-label", label);
+    const input = element("input") as HTMLInputElement;
+    input.type = "password";
+    input.autocomplete = autocomplete;
+    input.required = true;
+    if (passwordFields.length > 0) input.minLength = 12;
+    fieldLabel.append(input);
+    passwordForm.append(fieldLabel);
+    passwordFields.push(input);
+  }
+  const savePassword = element("button", "primary", "Change password");
+  savePassword.type = "submit";
+  const passwordFeedback = element("p", "setting-feedback", "Changing the password does not replace your Matrix recovery key.");
+  passwordForm.append(savePassword, passwordFeedback);
+  passwordForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const [oldInput, newInput, confirmInput] = passwordFields;
+    if (newInput.value !== confirmInput.value) { passwordFeedback.textContent = "New passwords do not match."; return; }
+    if (newInput.value.length < 12 || newInput.value.length > 256) { passwordFeedback.textContent = "Use a password of 12–256 characters."; return; }
+    savePassword.disabled = true;
+    try {
+      await changeMatrixPassword(currentSession!.baseUrl, currentSession!.accessToken, currentSession!.userId, oldInput.value, newInput.value);
+      passwordFeedback.textContent = "Password changed. Other devices were signed out; use your Matrix recovery key to restore history there.";
+    } catch (error) { passwordFeedback.textContent = `Could not change password: ${errorMessage(error)}`; }
+    finally { for (const input of passwordFields) input.value = ""; savePassword.disabled = false; }
+  });
+  return passwordForm;
+}
+
+function changePasswordNow(): void {
+  const dialog = recoveryDialog("Now change your password");
+  dialog.append(element("p", "", "The device is signed out. Someone may know your password, so choose a new one now."), changePasswordForm());
+}
+
+let signInTimer: ReturnType<typeof setTimeout> | null = null;
+// A stranger who signs in without this app makes no keys, so no event tells us.
+const lookForSignIns = () => { if (client && !document.hidden) void checkNewSignIns(client); };
+setInterval(lookForSignIns, 5 * 60_000);
+document.addEventListener("visibilitychange", lookForSignIns);
+
+/** Tells the owner once about every device that signed in since this one. */
+async function checkNewSignIns(target: MatrixClient): Promise<void> {
+  const session = currentSession;
+  if (!session || client !== target) return;
+  const key = storageKey(`known-devices:${session.userId}`);
+  try {
+    const { devices } = await target.getDevices();
+    if (client !== target) return;
+    const saved = localStorage.getItem(key);
+    const save = (ids: string[]) => localStorage.setItem(key, JSON.stringify(ids));
+    if (!saved) { save(devices.map((device) => device.device_id)); return; }
+    const known = JSON.parse(saved) as string[];
+    const added = devices.find((device) => device.device_id !== session.deviceId && !known.includes(device.device_id));
+    if (!added) return;
+    if (document.querySelector("dialog[open]") || openCalls().length || inGroupCall()) {
+      if (signInTimer) clearTimeout(signInTimer);
+      signInTimer = setTimeout(() => void checkNewSignIns(target), 10_000);
+      return;
+    }
+    const answered = () => { save([...devices.map((device) => device.device_id).filter((id) => known.includes(id)), added.device_id]); dialog.close(); };
+    const dialog = recoveryDialog("New device signed in");
+    const name = added.display_name || "Unnamed device";
+    dialog.append(element("p", "", `${name} signed in to your account${added.last_seen_ts ? ` (last active ${new Date(added.last_seen_ts).toLocaleString()})` : ""}. If you do not recognize it, sign it out.`));
+    const yes = element("button", "primary", "It's mine");
+    yes.type = "button";
+    yes.addEventListener("click", () => { answered(); void checkNewSignIns(target); });
+    const no = element("button", "danger-button", "Sign it out");
+    no.type = "button";
+    // Asked again next time unless the device is really gone.
+    no.addEventListener("click", () => { dialog.close(); signOutDevices([added.device_id], name, () => { changePasswordNow(); void checkNewSignIns(target); }); });
+    const actions = element("div", "device-actions");
+    actions.append(no, yes);
+    dialog.append(actions);
+  } catch { /* Checked again at the next change or start. */ }
+}
+
 /** Signs out other devices after checking the password. */
-function signOutDevices(deviceIds: string[], name: string): void {
+function signOutDevices(deviceIds: string[], name: string, after = () => void showDevices()): void {
   const target = client;
   const userId = currentSession?.userId;
   if (!target || !userId) return;
@@ -1887,7 +1993,7 @@ function signOutDevices(deviceIds: string[], name: string): void {
       dialog.close();
       setStatus(deviceIds.length === 1 ? "Device signed out." : `${deviceIds.length} devices signed out.`);
       scheduleTrustRefresh();
-      void showDevices();
+      after();
     } catch (error) {
       feedback.textContent = (error as { errcode?: string }).errcode === "M_FORBIDDEN" ? "Wrong password. Nothing was changed." : `Could not sign out: ${errorMessage(error)}`;
       submit.disabled = false;
@@ -2106,7 +2212,12 @@ function showMessageInfo(room: Room, event: MatrixEvent): void {
   dialog.append(element("p", "muted", "Delivery to an individual device cannot be confirmed by this room. A read receipt appears when a member sends one."));
 }
 
-const microphoneBlocked = "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+function microphoneProblem(error: unknown): string {
+  const reason = String(error);
+  if (/NotFound/.test(reason)) return "No microphone found. Connect one, then call again.";
+  if (/NotReadable|Abort/.test(reason)) return "The microphone could not start. Close other apps that use it, check your device's privacy settings, then call again.";
+  return "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+}
 
 /** While hidden, the phone's own alert rings. Once the app shows the call, it takes over. */
 function ringsHere(): boolean {
@@ -2128,6 +2239,10 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   const timer = element("p", "call-timer");
   let connectedAt: number | null = null;
   let note = "";
+  let mediaError: unknown;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  /** Someone answered, but no sound path was found. The reason keeps it out of the call times. */
+  const hangUp = () => call.hangup((connectedAt === null && call.state === CallState.Connecting ? notConnected : CallErrorCode.UserHangup) as CallErrorCode, false);
   let noteUntil = 0;
   /** Shows a short message, then returns to the call's state. */
   const say = (text: string) => { note = text; noteUntil = Date.now() + 4000; feedback.textContent = text; };
@@ -2234,7 +2349,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     stopRingtone();
     ringButton.hidden = true;
     if (incoming && call.state === CallState.Ringing) { call.reject(); stopOtherRinging(); }
-    else call.hangup(CallErrorCode.UserHangup, false);
+    else hangUp();
     dialog.close();
   });
   const callClient = client;
@@ -2257,7 +2372,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     },
     // Closing and reopening puts this window above the other call.
     raise: () => { if (dialog.isConnected && openCalls().some((item) => item !== view)) openCallWindow(dialog); },
-    end: () => { if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false); finish(); },
+    end: () => { if (call.state !== CallState.Ended) hangUp(); finish(); },
     refresh: () => {
       const held = view.held();
       const other = otherCall(view);
@@ -2320,7 +2435,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
         // Asked first: once answering fails, the caller can no longer be told.
         const media = callClient?.getMediaHandler();
         media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
-      } catch { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneBlocked); return; }
+      } catch (error) { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneProblem(error)); return; }
       try { await call.answer(true, video); }
       catch (error) {
         feedback.textContent = `Call failed: ${errorMessage(error)}`;
@@ -2382,7 +2497,10 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
     if (state === CallState.Ended) { ended(); return; }
     if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); showPictures(); callConnected(); keepQuiet(); }
-    else if (state === CallState.Connecting && connectedAt === null) feedback.textContent = "Connecting…";
+    else if (state === CallState.Connecting && connectedAt === null) {
+      feedback.textContent = "Connecting…";
+      giveUp ??= setTimeout(() => { if (connectedAt === null && call.state !== CallState.Ended) hangUp(); }, 30_000);
+    }
     callsChanged();
     refreshMedia();
   });
@@ -2396,19 +2514,20 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   const ended = () => {
     const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
     clearInterval(quiet);
+    clearTimeout(giveUp);
     if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
-    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneBlocked : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
+    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneProblem(mediaError) : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : (call.hangupReason as string) === notConnected ? "The call could not connect. Check the internet on both sides, then try again." : declined ? `${person} declined or is on another call` : "Call ended");
     finish();
   };
   // Both people called at once: the library continues with the other call.
   call.on(sdk.CallEvent.Replaced, (next) => { finish(); showCall(next, false, video); });
   call.on(sdk.CallEvent.LocalHoldUnhold, callsChanged);
-  call.on(sdk.CallEvent.Error, (error) => say(`Call error: ${error.message}`));
+  call.on(sdk.CallEvent.Error, (error) => { mediaError = error; say(`Call error: ${error.message}`); });
   dialog.addEventListener("cancel", (event) => event.preventDefault());
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     if (incoming && call.state === CallState.Ringing) call.reject();
-    else if (call.state !== CallState.Ended) call.hangup(CallErrorCode.UserHangup, false);
+    else if (call.state !== CallState.Ended) hangUp();
     finish();
   });
   addCall(view);
@@ -2632,6 +2751,7 @@ async function setupRecovery(passphrase?: string): Promise<void> {
     showRecoveryKey(generatedKey.encodedPrivateKey, "Recovery is set up for messages backed up from this device onward. Messages from before setup may still be unavailable.", passphrase);
   } catch (error) {
     if (client !== target) return;
+    if ((error as { errcode?: string }).errcode === "COM.ANOMYCHAT.KEY_RESET_NOT_ALLOWED") { void lostRecoveryKey(); return; }
     setStatus(`Recovery setup failed: ${errorMessage(error)}`);
     if (generatedKey?.encodedPrivateKey && await target.secretStorage.getKey().catch(() => null)) {
       showRecoveryKey(generatedKey.encodedPrivateKey, "Setup stopped partway through. Save this key before trying again.", passphrase);
@@ -2666,6 +2786,7 @@ async function lostRecoveryKey(): Promise<void> {
     dialog.append(
       element("p", "", "First check your other phones and browsers. If one is still signed in and unlocked, use this option there instead and you lose nothing."),
       element("p", "", "Starting over makes a new key. Older messages that this device cannot read now are lost for good."),
+      element("p", "", "If this device was never unlocked, your administrator must allow it first. This stops someone who only knows your password."),
     );
     if (loss.identity) dialog.append(element("p", "", "Your contacts will see that your security identity changed and must accept it before they can message you. Your other devices will need the new key."));
     form.append(password);
@@ -2678,6 +2799,20 @@ async function lostRecoveryKey(): Promise<void> {
     event.preventDefault();
     submit.disabled = true;
     feedback.textContent = "Making a new recovery key…";
+    try {
+      const reset = nothingLost ? { allowed: true } : await keyResetAllowed(target);
+      if (!reset.allowed) {
+        feedback.textContent = reset.code
+          ? `We asked your administrator. Tell them this code: ${reset.code}. Once they allow it, press Start over again on this device within 24 hours.`
+          : "Too many people are waiting. Ask your administrator to clear the list, then try again.";
+        submit.disabled = false;
+        return;
+      }
+    } catch (error) {
+      feedback.textContent = errorMessage(error);
+      submit.disabled = false;
+      return;
+    }
     const auth = nothingLost ? undefined : passwordAuth(userId, password.value);
     password.value = "";
     try {
@@ -2688,6 +2823,7 @@ async function lostRecoveryKey(): Promise<void> {
       dialog.close();
       setStatus("Your new recovery key is ready. Save it now.");
       showRecoveryKey(key, "This replaces your old recovery key.");
+      void loadDetails(target);
     } catch (error) {
       failed = true;
       const wrongPassword = (error as { errcode?: string }).errcode === "M_FORBIDDEN";
@@ -3401,6 +3537,7 @@ function callSign(call: CallRecord): IconName {
 
 function callSummary(call: CallRecord): string {
   const kind = call.people ? "Group" : call.video ? "Video" : "Voice";
+  if (call.result === "failed") return `${kind} · Could not connect`;
   if (call.result === "answered") return `${kind} · ${call.length === undefined ? "Answered" : callTime(call.length)}`;
   return `${kind} · ${call.result === "missed" ? "Missed" : call.result === "declined" ? "Declined" : call.result === "no-answer" ? "No answer" : call.people ? "In progress" : "Ringing"}`;
 }
@@ -3820,36 +3957,7 @@ function renderApp(): void {
       : "Create or join an encrypted room before saving a profile picture."), devices, updates, logout);
     const passwordCard = element("section", "settings-card");
     passwordCard.append(withIcon(element("h2", "", "Change password"), "password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
-    const passwordForm = element("form", "display-name-form");
-    const passwordFields: HTMLInputElement[] = [];
-    for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
-      const fieldLabel = element("label", "field-label", label);
-      const input = element("input") as HTMLInputElement;
-      input.type = "password";
-      input.autocomplete = autocomplete;
-      input.required = true;
-      if (passwordFields.length > 0) input.minLength = 12;
-      fieldLabel.append(input);
-      passwordForm.append(fieldLabel);
-      passwordFields.push(input);
-    }
-    const savePassword = element("button", "primary", "Change password");
-    savePassword.type = "submit";
-    const passwordFeedback = element("p", "setting-feedback", "Changing the password does not replace your Matrix recovery key.");
-    passwordForm.append(savePassword, passwordFeedback);
-    passwordForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const [oldInput, newInput, confirmInput] = passwordFields;
-      if (newInput.value !== confirmInput.value) { passwordFeedback.textContent = "New passwords do not match."; return; }
-      if (newInput.value.length < 12 || newInput.value.length > 256) { passwordFeedback.textContent = "Use a password of 12–256 characters."; return; }
-      savePassword.disabled = true;
-      try {
-        await changeMatrixPassword(currentSession!.baseUrl, currentSession!.accessToken, currentSession!.userId, oldInput.value, newInput.value);
-        passwordFeedback.textContent = "Password changed. Other devices were signed out; use your Matrix recovery key to restore history there.";
-      } catch (error) { passwordFeedback.textContent = `Could not change password: ${errorMessage(error)}`; }
-      finally { for (const input of passwordFields) input.value = ""; savePassword.disabled = false; }
-    });
-    passwordCard.append(passwordForm);
+    passwordCard.append(changePasswordForm());
     const appearance = element("section", "settings-card");
     appearance.append(withIcon(element("h2", "", "Appearance"), "palette"), element("p", "", "Choose how the app looks on this device."));
     const themeSelect = element("select", "theme-select");
@@ -4241,21 +4349,13 @@ function renderApp(): void {
           const save = () => void saveMedia(eventId, media, mime, filename);
           if (cachedUrl && (message.msgtype === "m.audio" || isVideo)) {
             bubble.append(playerElement(eventId, cachedUrl, isVideo ? filename : `Voice message from ${event.getSender() || "unknown"}`, isVideo));
-          } else if (cachedUrl && isPhoto) {
-            const open = element("button", "photo-button");
-            open.type = "button";
-            open.ariaLabel = `Open photo ${filename}`;
-            const preview = element("img", "media-image");
-            preview.src = cachedUrl;
-            preview.alt = filename;
-            open.append(preview);
-            open.addEventListener("click", () => viewPhoto(eventId, cachedUrl, filename, save));
-            bubble.append(open);
-          } else if (isPhoto || isVideo || message.msgtype === "m.audio") {
-            const load = element("button", "media-action", isPhoto ? "View photo" : isVideo ? "Play video" : "Play voice message");
+          } else if (isPhoto) {
+            bubble.append(photoButton(eventId, media, mime, filename, save, Number(message.info?.size)));
+          } else if (isVideo || message.msgtype === "m.audio") {
+            const load = element("button", "media-action", isVideo ? "Play video" : "Play voice message");
             load.type = "button";
             load.addEventListener("click", () => void openMedia(eventId, media, mime));
-            bubble.append(withIcon(load, isPhoto ? "image" : "play-fill"));
+            bubble.append(withIcon(load, "play-fill"));
           }
           if (message.msgtype !== "m.audio" && !isPhoto) {
             const download = element("button", "media-action", isVideo ? "Save video" : "Save file");
@@ -4565,7 +4665,9 @@ function renderApp(): void {
   if (sameSection) for (const [part, top] of scrolled) { const box = top && root!.querySelector(part); if (box) box.scrollTop = top; }
   const timeline = root!.querySelector<HTMLElement>(".timeline");
   if (timeline) {
-    const distance = previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
+    // Sending always shows the message you just sent.
+    const sent = timeline.querySelector(".message-enter.own");
+    const distance = !sent && previousRoomId === timeline.dataset.roomId && previousDistanceFromBottom > 100 ? previousDistanceFromBottom : 0;
     timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight - distance;
     const latest = element("button", "jump-latest");
     latest.type = "button";
@@ -4910,6 +5012,48 @@ async function saveMedia(eventId: string, media: EncryptedMedia, mime: unknown, 
     if (savesWithApp && await confirmAction("File saved", name, "Open file")) await openSavedFile().catch((error) => setStatus(errorMessage(error)));
     return true;
   } catch (error) { setStatus(`Could not save: ${errorMessage(error)}`); return false; }
+}
+
+/** A photo in the chat: it loads when scrolled to, and a tap opens it full screen. */
+function photoButton(eventId: string, media: EncryptedMedia, mime: unknown, name: string, save: () => void, bytes: number): HTMLElement {
+  const url = mediaUrlFor(eventId);
+  const size = photoSizes.get(eventId);
+  const button = element("button", size ? "photo-button" : "media-action", size ? "" : "View photo");
+  button.type = "button";
+  button.ariaLabel = size ? `Open photo ${name}` : "View photo";
+  if (size) {
+    const picture = element(url ? "img" : "span", "media-image");
+    if (picture instanceof HTMLImageElement) { picture.src = url!; picture.alt = name; }
+    picture.style.width = `${Math.round(size[0] * Math.min(1, 320 / size[1]))}px`;
+    picture.style.aspectRatio = `${size[0]} / ${size[1]}`;
+    button.append(picture);
+  } else withIcon(button, "image");
+  button.addEventListener("click", () => void (async () => {
+    try { viewPhoto(eventId, await loadMediaUrl(eventId, media, mime), name, save); }
+    catch (error) { setStatus(`Could not open photo: ${errorMessage(error)}`); }
+  })());
+  if ((url && size) || triedPhotos.has(eventId) || bytes > maxAutomaticPhotoBytes) return button;
+  const seen = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    seen.disconnect();
+    if (triedPhotos.has(eventId)) return;
+    triedPhotos.add(eventId);
+    void (async () => {
+      const image = new Image();
+      image.src = await loadMediaUrl(eventId, media, mime);
+      await image.decode();
+      photoSizes.set(eventId, [image.naturalWidth, image.naturalHeight]);
+      triedPhotos.delete(eventId);
+      const shown = root!.querySelector(`.message[data-event-id="${CSS.escape(eventId)}"] :is(.photo-button, .media-action)`);
+      const timeline = shown?.closest<HTMLElement>(".timeline");
+      if (!shown || !timeline) return;
+      const below = timeline.scrollHeight - timeline.scrollTop;
+      shown.replaceWith(photoButton(eventId, media, mime, name, save, bytes));
+      timeline.scrollTop = timeline.scrollHeight - below;
+    })().catch(() => { /* The button stays, and a tap says what is wrong. */ });
+  });
+  seen.observe(button);
+  return button;
 }
 
 /** Shows a photo over the whole screen. */

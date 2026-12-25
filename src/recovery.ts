@@ -42,3 +42,15 @@ export async function replaceRecoveryKey(client: MatrixClient, loss: RecoveryLos
   });
   return key.encodedPrivateKey;
 }
+
+/** Asks the server whether this device may start over. If not, returns the code to tell the administrator. */
+export async function keyResetAllowed(client: MatrixClient): Promise<{ allowed: boolean; code?: string }> {
+  const response = await fetch(new URL("/_account/key-reset", client.getHomeserverUrl()), {
+    method: "POST", headers: { Authorization: `Bearer ${client.getAccessToken()}` },
+  });
+  // Servers without this rule do not have the address.
+  if (response.status === 404 || response.status === 405) return { allowed: true };
+  if (!response.ok) throw new Error("The server could not check this. Try again.");
+  const answer = await response.json() as { allowed?: unknown; code?: unknown };
+  return { allowed: answer.allowed === true, code: typeof answer.code === "string" ? answer.code : undefined };
+}

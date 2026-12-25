@@ -10,7 +10,7 @@ export type CallRecord = {
   outgoing: boolean;
   /** The other person. */
   personId: string;
-  result: "answered" | "missed" | "declined" | "no-answer" | "ringing";
+  result: "answered" | "missed" | "declined" | "no-answer" | "ringing" | "failed";
   length?: number;
   /** Everyone who joined, for a group call. */
   people?: string[];
@@ -19,6 +19,8 @@ export type Unread = { room: Room; count: number; mentions: number; senders: str
 export type Capture = { room: Room; senderId: string; at: number; kind: unknown };
 
 const ringMs = 60_000;
+/** The hang-up reason of a call that was answered but never connected. */
+export const notConnected = "not_connected";
 
 export function isVideoOffer(event: MatrixEvent): boolean {
   const sdp = event.getOriginalContent().offer?.sdp;
@@ -42,8 +44,8 @@ export function callLog(room: Room, ownId: string, since = 0, now = Date.now()):
     const outgoing = invite.getSender() === ownId;
     const personId = (outgoing ? room.getJoinedMembers().find((member) => member.userId !== ownId)?.userId : invite.getSender()) || "";
     const over = Boolean(reject || hangup) || now - invite.getTs() > ringMs;
-    const result = answer ? "answered" : reject ? "declined" : !over ? "ringing" : outgoing ? "no-answer" : "missed";
-    return { id: invite.getId() || "", room, at: invite.getTs(), video: isVideoOffer(invite), outgoing, personId, result, ...(answer && hangup ? { length: hangup.getTs() - answer.getTs() } : {}) } satisfies CallRecord;
+    const result = answer && hangup?.getContent().reason === notConnected ? "failed" : answer ? "answered" : reject ? "declined" : !over ? "ringing" : outgoing ? "no-answer" : "missed";
+    return { id: invite.getId() || "", room, at: invite.getTs(), video: isVideoOffer(invite), outgoing, personId, result, ...(result === "answered" && answer && hangup ? { length: hangup.getTs() - answer.getTs() } : {}) } satisfies CallRecord;
   }).reverse();
 }
 

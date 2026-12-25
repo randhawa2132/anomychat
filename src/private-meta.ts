@@ -161,7 +161,24 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   const ownName = privatePersonName(ownId);
   if (!name && !topic && !ownName) return;
   await requireKnownIdentities(client, room);
-  await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  // This device does not have to read its own message back to show the name.
+  if (update.name) keepRoomName(room.roomId, update.name);
+  const kept = cache.rooms[room.roomId]?.name;
+  if (kept && !kept.ref && kept.value === name) { kept.ref = [room.roomId, event_id]; save(); }
+}
+
+/** Shows a room name here at once, before it is sent. */
+export function keepRoomName(roomId: string, name: string): void {
+  const value = text(name, 120);
+  if (!value || cache.rooms[roomId]?.name?.value === value) return;
+  cache.rooms[roomId] = { ...cache.rooms[roomId], name: { value, ts: Date.now() } };
+  save();
+}
+
+/** Rooms whose name could not be sent yet. */
+export function unsentRoomNames(): string[] {
+  return Object.keys(cache.rooms).filter((id) => cache.rooms[id].name && !cache.rooms[id].name!.ref);
 }
 
 /** Announces this account's display name, encrypted, in every joined encrypted room. */
@@ -209,7 +226,9 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
       // One blocked room must not hold up the others.
       try { await migrateRoom(client, room, ownId); } catch { failed = true; }
     }
-    const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
+    // "Not found" means there is no public name left to move.
+    const profile = await client.getProfileInfo(ownId).catch((error) => { if (error?.errcode === "M_NOT_FOUND") return { displayname: "" }; throw error; });
+    const plainOwn = text(profile.displayname, 80);
     if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
       // The public name goes only once a room has the encrypted one.
       if (await sendOwnName(client, privatePersonName(ownId) || plainOwn)) await client.setDisplayName("");
