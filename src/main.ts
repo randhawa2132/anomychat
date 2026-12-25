@@ -822,11 +822,14 @@ function setStatus(message: string): void {
   }
   clearTimeout(toastTimer);
   toast.textContent = message;
+  // shortcut: before Chrome 114 there are no popovers, so the message can be behind an open window. Remove when those phones are no longer supported.
+  const popovers = typeof toast.showPopover === "function";
+  const hide = () => { if (!popovers) toast.hidden = true; else if (toast.matches(":popover-open")) toast.hidePopover(); };
   // Closing first puts it above a window that opened meanwhile.
-  if (toast.matches(":popover-open")) toast.hidePopover();
+  hide();
   if (!message) return;
-  toast.showPopover();
-  toastTimer = setTimeout(() => toast.hidePopover(), message.endsWith("…") ? 20_000 : Math.min(9000, 2500 + message.length * 45));
+  if (popovers) toast.showPopover(); else toast.hidden = false;
+  toastTimer = setTimeout(hide, message.endsWith("…") ? 20_000 : Math.min(9000, 2500 + message.length * 45));
 }
 
 function errorMessage(error: unknown): string {
@@ -985,7 +988,10 @@ function renderLogin(): void {
   root!.append(page);
 }
 
+// Signing out or moving to another tab ends an opening that is still under way.
+let opening = 0;
 async function connect(session: SavedSession): Promise<void> {
+  const mine = opening;
   stopRingtone();
   pushFeedbackText = "";
   loadViewedOnce(session.userId);
@@ -1039,6 +1045,7 @@ async function connect(session: SavedSession): Promise<void> {
   await next.initRustCrypto({ cryptoDatabasePrefix: prefix });
   // Encrypt only to devices their owner has signed (MSC4153).
   next.getCrypto()?.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
+  if (mine !== opening) { next.stopClient(); await store.destroy(); throw new Error("Sign-in was cancelled."); }
   client = next;
   currentSession = session;
   // Asks the browser not to clear this data when space runs low.
@@ -1237,8 +1244,15 @@ function guardCallEvents(target: MatrixClient): void {
   if (!handler) return;
   const handle = handler.handleCallEvent.bind(handler);
   const startedAt = Date.now();
+  const invites = new Set<string>();
   handler.handleCallEvent = async (event) => {
     if (!event.isEncrypted() || event.isDecryptionFailure()) return;
+    if (event.getType() === "m.call.invite") {
+      // The saved chats and the first sync can both bring the same call. Rejecting the copy would lose track of the real one.
+      const id = event.getId()!;
+      if (invites.has(id)) return;
+      invites.add(id);
+    }
     const roomId = event.getRoomId();
     if (!roomId) {
       // Group call setup must come from someone in that room.
@@ -2794,6 +2808,7 @@ function endLiveMedia(): void {
 }
 
 async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
+  opening++;
   stopRingtone();
   leaveGroupCall();
   const old = client;
@@ -5111,6 +5126,7 @@ window.addEventListener("pagehide", () => leaveGroupCall());
 
 /** This sign-in is running in another tab. */
 function showOtherTab(): void {
+  opening++;
   endLiveMedia();
   client?.stopClient();
   client = null;
@@ -5148,7 +5164,8 @@ function renderOpening(session: SavedSession, problem = ""): void {
     leave.type = "button";
     leave.addEventListener("click", async () => {
       if (!await confirmAction("Sign out of this device?", "You need your password to sign in again, and your recovery key to read older messages.", "Sign out")) return;
-      client = sdk.createClient({ baseUrl: session.baseUrl, accessToken: session.accessToken, userId: session.userId, deviceId: session.deviceId });
+      // The saved chats are attached so that they are erased too.
+      client ??= sdk.createClient({ store: savedChats(session.cryptoStorePrefix ?? "matrix-js-sdk", () => false), baseUrl: session.baseUrl, accessToken: session.accessToken, userId: session.userId, deviceId: session.deviceId });
       currentSession = session;
       void signOut();
     });
@@ -5160,11 +5177,12 @@ function renderOpening(session: SavedSession, problem = ""): void {
 }
 
 async function openSaved(session: SavedSession): Promise<void> {
-  for (let wait = 3000; ; wait = Math.min(wait * 2, 30_000)) {
+  const mine = ++opening;
+  for (let wait = 3000; mine === opening; wait = Math.min(wait * 2, 30_000)) {
     try { await connect(session); return; }
     catch (error) {
-      // Ended by the server: signOut has already shown why.
-      if (!localStorage.getItem(sessionKey)) return;
+      // signOut has already shown why.
+      if (mine !== opening) return;
       client?.stopClient();
       client = null;
       currentSession = null;

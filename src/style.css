@@ -292,7 +292,7 @@ img.call-person-avatar{object-fit:cover}
 :root{--safe-top:max(env(safe-area-inset-top),var(--safe-area-inset-top,0px));--safe-bottom:max(env(safe-area-inset-bottom),var(--safe-area-inset-bottom,0px))}
 body:has(>#app>.app-shell){overflow:hidden;overscroll-behavior:none}.room-list,.timeline,.found-messages{overscroll-behavior:contain}
 .login-page{padding-top:max(24px,var(--safe-top));padding-bottom:max(24px,var(--safe-bottom))}.opening-card{text-align:center}.opening-card .login-logo{margin-inline:auto}.opening-card .status{color:var(--muted)}.opening-card button{display:block;margin:14px auto 0}
-.toast{position:fixed;inset:auto 0 calc(84px + var(--safe-bottom));width:fit-content;max-width:min(88vw,460px);margin:0 auto;padding:11px 18px;border:0;border-radius:22px;background:#2b2826;color:#fff;box-shadow:0 8px 28px #0005;font-size:14px;line-height:1.35;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+.toast{position:fixed;z-index:60;inset:auto 0 calc(84px + var(--safe-bottom));width:fit-content;max-width:min(88vw,460px);margin:0 auto;padding:11px 18px;border:0;border-radius:22px;background:#2b2826;color:#fff;box-shadow:0 8px 28px #0005;font-size:14px;line-height:1.35;text-align:center;overflow-wrap:anywhere;pointer-events:none}
 .opening-logo{animation:appear .3s .5s both}@keyframes appear{from{opacity:0}}
 :root[data-theme="dark"] .login-page:has(.opening-logo),:root .login-page:has(.opening-logo){background:var(--bg)}
 @media(prefers-color-scheme:dark){:root:not([data-theme]){background:#0d0d0e}}

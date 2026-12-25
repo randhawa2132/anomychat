@@ -46,7 +46,10 @@ async function flipCamera(client: MatrixClient, stream: MediaStream | undefined,
     // The library has already stopped the old microphone and camera, and would repeat this failure for every later request.
     (media as unknown as Handler).getMediaStreamPromise = undefined;
     media.restoreMediaSettings(microphone, settings.deviceId ?? "");
-    if (usable()) await restore(await media.getUserMediaStream(true, true));
+    if (usable()) {
+      const fresh = await media.getUserMediaStream(true, true);
+      if (usable()) await restore(fresh); else media.stopUserMediaStream(fresh);
+    }
     throw error;
   }
 }

@@ -67,6 +67,8 @@ test("remembers which message each name came from, for names saved before too", 
   loadPrivateMeta("@me9:example.com");
   assert.equal(ownNameSaved(), "unsent");
   assert.deepEqual(metaRefs(), []);
+  absorb("@mallory:example.com", 50, { name: "Den" });
+  assert.deepEqual(metaRefs(), []);
   absorb("@a:example.com", 50, { name: "Den" });
   absorb("@me9:example.com", 55, { members: { "@me9:example.com": "Me" } });
   assert.equal(ownNameSaved(), "sent");

@@ -87,7 +87,9 @@ async function session(request) {
   const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   if (!token) return null;
   const result = await fetch(`${synapseUrl}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-  if (!result.ok) return null;
+  if ([401, 403].includes(result.status)) return null;
+  // A busy server is not a rejected sign-in; the app tries again.
+  if (!result.ok) throw new Error("Could not check the sign-in");
   const { user_id: user, device_id: device } = await result.json();
   return user ? { user, device } : null;
 }

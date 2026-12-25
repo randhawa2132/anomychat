@@ -50,7 +50,11 @@ export function saveKeptSoon(client: MatrixClient): void {
     if (mine !== run || !stored || sameRefs(refs, stored)) return;
     const before = stored;
     stored = refs;
-    void client.setAccountData(accountData as never, { refs } as never).catch(() => { if (mine === run) stored = before; });
+    void client.setAccountData(accountData as never, { refs } as never).catch(() => {
+      if (mine !== run) return;
+      stored = before;
+      setTimeout(() => { if (mine === run) saveKeptSoon(client); }, 60_000);
+    });
   }, 3000);
 }
 
@@ -103,7 +107,7 @@ async function loadOnce(client: MatrixClient, mine: number, older: Ref[], change
   stored = cleanRefs(list);
   const room = client.getRooms().find((item) => item.getMyMembership() === "join" && item.hasEncryptionStateEvent() && item.maySendMessage());
   // A name saved while nothing could be sent goes out now.
-  if (room && ownNameSaved() === "unsent") await sendRoomMeta(client, room).catch(() => {});
+  if (room && ownNameSaved() === "unsent") await sendRoomMeta(client, room).catch((error) => { offline = error instanceof ConnectionError; });
   saveKeptSoon(client);
-  return true;
+  return !offline;
 }

@@ -90,8 +90,9 @@ export function absorbPrivateMeta(event: MatrixEvent, room: Room | null | undefi
   const locate = (entry: Named | undefined, value: string | undefined) => { if (ref && entry && !entry.ref && entry.value === value) { entry.ref = ref; located = true; } };
   for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
     const value = text(content[field], max);
+    if (!value || !room.currentState.maySendStateEvent(stateType, sender)) continue;
     locate(cache.rooms[roomId]?.[field], value);
-    if (!value || (cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts || !room.currentState.maySendStateEvent(stateType, sender)) continue;
+    if ((cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts) continue;
     cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts, ref } };
     changed = true;
   }

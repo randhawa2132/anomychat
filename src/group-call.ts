@@ -108,7 +108,7 @@ export async function joinGroupCall(client: MatrixClient, room: Room, video: boo
   speakerButton(speaker, (on) => { updateCallControl(speaker, on ? "Speaker off" : "Speaker on", "speaker-simple-high", "Speaker"); speaker.classList.toggle("on", on); }, (error) => showError(error));
   controls.append(mic, speaker, ...(video ? [camera] : []), hold, swap, leave);
   const flip = callControl("Flip camera", "camera-rotate", "call-control", "Flip");
-  const showFlip = flipButton(flip, () => client, () => call.localCallFeed?.stream, () => video && !held && !call.isLocalVideoMuted() && !closed, (stream) => call.updateLocalUsermediaStream(stream), (error) => { if (error) showError(error); render(); });
+  const showFlip = flipButton(flip, () => client, () => call.localCallFeed?.stream, () => video && !held && !call.isLocalVideoMuted() && !closed, (stream) => call.updateLocalUsermediaStream(stream), (error) => { render(); if (error) showError(error); });
   const stage = el("div", "group-call-stage");
   stage.append(grid, flip);
   const timer = el("p", "call-timer");
