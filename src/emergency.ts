@@ -62,7 +62,7 @@ export async function open(packet: Uint8Array, rooms: EmergencyRoom[], now = Dat
     const [sender, at, text, ttl] = content as unknown[];
     if (typeof sender !== "string" || typeof at !== "number" || typeof text !== "string" || !text || text.length > maxEmergencyText) return null;
     if (!(at > now - maxAgeMs && at < now + maxClockSkewMs)) return null;
-    if (ttl !== undefined && !(typeof ttl === "number" && ttl > 0)) return null;
+    if (ttl !== undefined && !(typeof ttl === "number" && ttl > 0 && at + ttl > now)) return null;
     const person = room.people.get(sender);
     if (!person || !await crypto.subtle.verify(ecdsa, person, signature, signedPart(room.roomId, nonce, body))) return null;
     return { id: packetId(packet), roomId: room.roomId, sender, at, text, ...(ttl ? { ttl: ttl as number } : {}) };

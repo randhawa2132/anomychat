@@ -7,8 +7,8 @@ const maxClockSkewMs = 60 * 60_000;
 const ecdsa = { name: "ECDSA", namedCurve: "P-256" };
 
 type Announced = { signer: string; key: string; ts: number };
-/** `members` are the people this key was sent to. */
-type Own = { key: string; members: string[]; at: number };
+/** `members` are the people this key was sent to. `seen` is set once the server has put it in the chat, so only its order counts and not this phone's clock. */
+type Own = { key: string; members: string[]; seen?: boolean };
 type Saved = { signer?: { secret: JsonWebKey; shown: string }; own: Record<string, Own>; rooms: Record<string, Record<string, Announced>> };
 
 let owner = "";
@@ -48,6 +48,8 @@ function sized(value: unknown, bytes: number): string | undefined {
 export function absorbNearbyKey(roomId: string, sender: string, ts: number, content: { signer?: unknown; key?: unknown }, now = Date.now()): boolean {
   const signer = sized(content.signer, 65);
   const secret = sized(content.key, 32);
+  const own = saved.own[roomId];
+  if (sender === owner && own && own.key === secret && !own.seen) { own.seen = true; save(); }
   // A date far in the future would win over every later key.
   if (!owner || !signer || !secret || ts > now + maxClockSkewMs || (saved.rooms[roomId]?.[sender]?.ts ?? -1) >= ts) return false;
   (saved.rooms[roomId] ??= {})[sender] = { signer, key: secret, ts };
@@ -70,7 +72,7 @@ function signer(): Promise<{ secret: CryptoKey; shown: string }> {
 function takenOver(roomId: string, shown: string): boolean {
   const own = saved.own[roomId];
   const other = saved.rooms[roomId]?.[owner];
-  return Boolean(own && other && other.signer !== shown && other.ts > own.at);
+  return Boolean(own?.seen && other && other.signer !== shown);
 }
 
 /** What to send to a chat now, or null when its members already have this phone's key. Someone leaving means a new key. */
@@ -83,8 +85,9 @@ export async function keyToAnnounce(roomId: string, joined: string[]): Promise<{
   return { signer: shown, key: own && !someoneLeft ? own.key : toBase64(crypto.getRandomValues(new Uint8Array(32))) };
 }
 
-export function keyAnnounced(roomId: string, secret: string, joined: string[], at = Date.now()): void {
-  saved.own[roomId] = { key: secret, members: joined, at };
+export function keyAnnounced(roomId: string, secret: string, joined: string[]): void {
+  // The chat may have shown it already, before the answer to sending it.
+  saved.own[roomId] = { key: secret, members: joined, seen: saved.rooms[roomId]?.[owner]?.key === secret };
   save();
 }
 

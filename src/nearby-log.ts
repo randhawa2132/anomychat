@@ -33,8 +33,9 @@ const expired = (item: NearbyItem, now: number) => Boolean(item.ttl && item.at +
 function save(now = Date.now()): void {
   for (const item of items) if (expired(item, now)) { delete item.text; delete item.packet; }
   items = items.filter((item) => item.text || item.at > now - forgetAfterMs);
-  // Remembered ids go first, then the oldest messages.
-  if (items.length > maxItems) items = items.sort((a, b) => Number(Boolean(a.text)) - Number(Boolean(b.text)) || a.at - b.at).slice(items.length - maxItems);
+  // Remembered ids go first, then the oldest messages. Own messages that still have to be sent stay.
+  const worth = (item: NearbyItem) => item.packet ? 2 : item.text ? 1 : 0;
+  if (items.length > maxItems) items = items.sort((a, b) => worth(a) - worth(b) || a.at - b.at).slice(Math.min(items.length - maxItems, items.filter((item) => !item.packet).length));
   try { if (owner) localStorage.setItem(savedKey(owner), JSON.stringify(items)); }
   catch { /* Storage is full: the messages stay until the app closes. */ }
 }
@@ -58,9 +59,10 @@ export function sweepNearby(now = Date.now()): boolean {
   return true;
 }
 
+export const isTwin = (nearbyAt: number, ts: number): boolean => nearbyAt >= ts - 5000 && nearbyAt - ts < 2 * 60_000;
 /** The same message can also reach the chat by itself, when only the server's answer was lost. */
 export function nearbyTwin(roomId: string, sender: string, text: unknown, ts: number): string | undefined {
-  return items.find((item) => item.roomId === roomId && item.sender === sender && item.text === text && item.at >= ts - 5000 && item.at - ts < 2 * 60_000)?.id;
+  return items.find((item) => item.roomId === roomId && item.sender === sender && item.text === text && isTwin(item.at, ts))?.id;
 }
 
 /** This account's own messages that the chat does not have yet. */
