@@ -9,7 +9,7 @@ public class DeclineReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         String room = intent.getStringExtra("room");
         if (room == null) return;
-        Alerts.stopCall(context, room);
-        AlertsPlugin.decline(room);
+        PendingResult waiting = goAsync();
+        Alerts.decline(context, room, waiting::finish);
     }
 }

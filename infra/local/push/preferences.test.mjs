@@ -55,3 +55,20 @@ test("a blocked caller cannot ring the phone", async () => {
   await post("/_push/v1/ring", "alice", { roomId: "!other:x" });
   assert.deepEqual(sent.splice(0), ["call"]);
 });
+
+test("a phone can decline without the app running, but only its own call and with its own secret", async () => {
+  const { createHmac } = await import("node:crypto");
+  const alias = (id) => createHmac("sha256", "secret").update(id).digest("base64url").slice(0, 22);
+  const declined = (user, room = "!ring:x") => fetch(`http://127.0.0.1:39418/_push/v1/ring?room=${encodeURIComponent(room)}`, { headers: { Authorization: `Bearer ${user}` } }).then((response) => response.json()).then((result) => result.declined);
+  const decline = (body) => post("/_push/v1/decline", "", { pushKey: "phone", token: "secret", room: alias("!ring:x"), ...body });
+  await post("/_push/v1/ring", "alice", { roomId: "!ring:x" });
+  await decline({ token: "wrong" });
+  await decline({ pushKey: "__proto__" });
+  await decline({ room: "!ring:x" });
+  assert.equal(await declined("alice"), false);
+  sent.length = 0;
+  await decline({});
+  assert.equal(await declined("alice"), true);
+  assert.equal(await declined("mallory"), false);
+  assert.deepEqual(sent.splice(0), ["answered"]);
+});

@@ -18,6 +18,10 @@ import android.service.notification.StatusBarNotification;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.Person;
 import androidx.core.content.ContextCompat;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -138,11 +142,13 @@ final class Alerts {
             .putExtra("room", room).putExtra("caller", caller).putExtra("video", video).putExtra("until", System.currentTimeMillis() + RING_MS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent fullScreen = PendingIntent.getActivity(context, ("screen" + room).hashCode(), screen, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        // Through the ringing screen, because Android lets only that one open on a locked phone.
+        PendingIntent answer = PendingIntent.getActivity(context, ("answer" + room).hashCode(), new Intent(screen).setAction(ANSWER), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent decline = PendingIntent.getBroadcast(context, room.hashCode(), new Intent(context, DeclineReceiver.class).setAction(DECLINE).putExtra("room", room), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Person person = new Person.Builder().setName(name.isEmpty() ? context.getString(R.string.app_name) : name).setImportant(true).build();
         Notification call = builder(context, "calls", title, names[1].isEmpty() ? title : title + " · " + names[1])
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, open(context, ANSWER, room)).setIsVideo(video))
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, answer).setIsVideo(video))
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             .setVibrate(new long[] { 0, 800, 400, 800, 400, 800 })
             .setOngoing(true).setAutoCancel(false)
@@ -153,7 +159,9 @@ final class Alerts {
             .setFullScreenIntent(fullScreen, true).build();
         // Repeats the ringtone until the call is answered, declined or stops.
         call.flags |= Notification.FLAG_INSISTENT;
-        manager(context).notify("call:" + room, ID, call);
+        // Android opens the ringing screen only for a new alert, never for one that replaces another.
+        cancelCall(context, room);
+        manager(context).notify("call:" + room, (int) (System.currentTimeMillis() / 1000), call);
         showAgainAfterUnlock(context.getApplicationContext());
     }
 
@@ -177,7 +185,7 @@ final class Alerts {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) builder.setTimeoutAfter(left);
         Notification again = builder.build();
         again.flags |= Notification.FLAG_INSISTENT;
-        manager(app).notify(call.getTag(), ID, again);
+        manager(app).notify(call.getTag(), call.getId(), again);
     }
 
     /** Stops the ringing for an answered call, and keeps its screen from coming back. */
@@ -185,6 +193,11 @@ final class Alerts {
         StatusBarNotification call = ringing(context);
         if (call != null && call.getTag().equals("call:" + room)) IncomingCallActivity.leave(call.getNotification().extras.getLong("until"));
         stopCall(context, room);
+    }
+
+    static boolean isRinging(Context context) {
+        StatusBarNotification call = ringing(context);
+        return call != null && !IncomingCallActivity.wasLeft(call.getNotification().extras.getLong("until"));
     }
 
     /** The call ringing now, or null. */
@@ -216,9 +229,40 @@ final class Alerts {
             .setContentIntent(open(context, OPEN, room)).build());
     }
 
+    static void cancelCall(Context context, String room) {
+        for (StatusBarNotification shown : manager(context).getActiveNotifications()) if (("call:" + room).equals(shown.getTag())) manager(context).cancel(shown.getTag(), shown.getId());
+    }
+
     static void stopCall(Context context, String room) {
-        manager(context).cancel("call:" + room, ID);
+        cancelCall(context, room);
         IncomingCallActivity.close(room);
+    }
+
+    static void decline(Context context, String room) { decline(context, room, () -> {}); }
+
+    /** Tells the caller through the server too, because the chat app may not be running. */
+    static void decline(Context context, String room, Runnable done) {
+        stopCall(context, room);
+        AlertsPlugin.decline(room);
+        SharedPreferences saved = prefs(context);
+        String server = saved.getString("server", ""), pushKey = saved.getString("pushKey", ""), token = saved.getString("token", "");
+        if (!server.startsWith("https://") || pushKey.isEmpty()) { done.run(); return; }
+        new Thread(() -> {
+            HttpURLConnection request = null;
+            try {
+                request = (HttpURLConnection) new URL(server + "/_push/v1/decline").openConnection();
+                request.setConnectTimeout(4000);
+                request.setReadTimeout(4000);
+                request.setDoOutput(true);
+                request.setRequestProperty("Content-Type", "application/json");
+                request.getOutputStream().write(new JSONObject().put("pushKey", pushKey).put("token", token).put("room", room).toString().getBytes(StandardCharsets.UTF_8));
+                request.getResponseCode();
+            } catch (IOException | JSONException error) { /* The caller stops by itself when nobody answers. */ }
+            finally {
+                if (request != null) request.disconnect();
+                done.run();
+            }
+        }).start();
     }
 
     static void stopAllCalls(Context context) {
