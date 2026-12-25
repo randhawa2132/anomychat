@@ -839,7 +839,8 @@ function setStatus(message: string): void {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  // The library adds its own name, the status code and the web address.
+  return (error instanceof Error ? error.message : String(error)).replace(/^\w*Error: (\[\d+\] )?/, "").replace(/ \(https?:[^)]*\)$/, "");
 }
 
 function loginErrorMessage(error: unknown): string {
@@ -1533,11 +1534,12 @@ function inviteLinkPanel(target: MatrixClient, room: Room): HTMLElement | null {
 }
 
 const unknownInvite = "Invitation sent. If they don't receive it, check the spelling of the username.";
-/** The server only confirms accounts you share a room with, so a refusal is not an error. */
+/** The server hides strangers, and has no profile for people whose name is encrypted, so neither answer is an error. */
 async function accountKnown(target: MatrixClient, userId: string): Promise<boolean> {
+  if (target.getRooms().some((room) => room.getMember(userId)?.membership === "join")) return true;
   try { await target.getProfileInfo(userId); return true; }
   catch (error) {
-    if ((error as { errcode?: string }).errcode === "M_FORBIDDEN") return false;
+    if (["M_FORBIDDEN", "M_NOT_FOUND"].includes((error as { errcode?: string }).errcode ?? "")) return false;
     throw error;
   }
 }

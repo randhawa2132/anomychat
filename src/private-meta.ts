@@ -209,7 +209,9 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
       // One blocked room must not hold up the others.
       try { await migrateRoom(client, room, ownId); } catch { failed = true; }
     }
-    const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
+    // "Not found" means there is no public name left to move.
+    const profile = await client.getProfileInfo(ownId).catch((error) => { if (error?.errcode === "M_NOT_FOUND") return { displayname: "" }; throw error; });
+    const plainOwn = text(profile.displayname, 80);
     if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
       // The public name goes only once a room has the encrypted one.
       if (await sendOwnName(client, privatePersonName(ownId) || plainOwn)) await client.setDisplayName("");
