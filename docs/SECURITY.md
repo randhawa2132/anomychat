@@ -35,7 +35,7 @@ If you are still signed in and unlocked somewhere, make a new key there and you 
 Ask for help on the sign-in page. Your administrator checks that it's you and gives you a temporary one.
 
 **Can someone take a screenshot?**
-The Android app blocks screenshots. The iPhone app tells the room about them. In a browser, some can be noticed but not all. Anyone can still take a photo of a screen, so share private things with people you trust.
+The Android app blocks screenshots. In a browser, some can be noticed but not all. Anyone can still take a photo of a screen, so share private things with people you trust.
 
 **Do disappearing messages really disappear?**
 Yes, from the chat and from the server, when the sender's app is open. Someone may have saved a copy before that.
@@ -67,7 +67,7 @@ Yes. AnomyChat uses the Matrix encryption library, which was [checked by indepen
 - **Ringing:** rooms of up to 6 people can ring. An invitation to a call rings only when both people already share such a room.
 - **Alerts:** browser alerts are encrypted for that browser and include the caller's username. Android alerts go through Firebase as a signal with codes in place of names. Google sees the device token, the timing and those codes.
 - **Recovery:** the app creates the recovery key or 20-character phrase, so it is long and random. Anyone who chose their own phrase in an early version should make a new key.
-- **On the device:** sign-in tokens are kept in browser storage and keys in IndexedDB, so protect your device and browser profile. Android system backup is off, and the iPhone app asks iOS to leave its data out of backups. About 50 recent messages for each room are saved, still encrypted. Members and times are not. The app lock on Android hides the chats but adds no encryption.
+- **On the device:** sign-in tokens are kept in browser storage and keys in IndexedDB, so protect your device and browser profile. Android system backup is off. About 50 recent messages for each room are saved, still encrypted. Members and times are not. The app lock on Android hides the chats but adds no encryption.
 - **Web:** HTTPS with HSTS, and a Content-Security-Policy that blocks inline and third-party scripts and framing. The database and chat server are on private Docker networks.
 - **Password help:** the public form gives the same answer for every username, is rate limited, and stores the username, time, status and a request ID.
 - **Administrators** who are members of an encrypted room can read it like any other member. The admin panel leaves the region channels it creates and stays only in announcement rooms.

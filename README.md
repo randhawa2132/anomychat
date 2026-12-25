@@ -16,6 +16,12 @@ curl -fsSL https://raw.githubusercontent.com/randhawa2132/anomychat/main/install
 
 It asks for your web address, whether to set up calls, and an administrator name, then installs everything. Run it again later to update. New to servers? The [setup guide](docs/GETTING_STARTED.md) explains each step in plain words.
 
+## Works on
+
+- **Android:** the AnomyChat app, with full-screen calls and alerts. This is where our work goes.
+- **Mac, Windows and Linux:** open your chat address in Chrome, Edge, Firefox or Safari. There is nothing to install.
+- **iPhone and iPad:** we don't make an Apple app, and we don't plan to. The website works in Safari, and you can [add it to the Home Screen](docs/IPHONE.md).
+
 ## Documentation
 
 | I want to… | Read |
@@ -68,7 +74,6 @@ Run `npm ci`, then `npm ci --prefix infra/local/push`, then `npm test` for the t
 - **Save your recovery key.** It opens your older chats on a new device, and nobody else can look it up for you.
 - **Group calls** are for up to 6 people.
 - **Android alerts while the app is closed** need your own free Firebase project. See [Android](docs/ANDROID.md).
-- **iPhone:** the app builds on GitHub, and a paid Apple account is needed for lasting installs and background alerts. See [iPhone](docs/IPHONE.md).
 - **Backups** are set up by you, since the server is yours. See [Operations](docs/OPERATIONS.md).
 
 ## License
