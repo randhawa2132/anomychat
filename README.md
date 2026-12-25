@@ -2,7 +2,7 @@
 
 A private messenger that a family, team or community runs on its own computer. Chats, files and calls are end-to-end encrypted, accounts need no phone number, and only people you add can join. It is built on [Matrix](https://matrix.org/), an open standard, and works in the browser and as an Android app.
 
-**Status:** suitable for testing and small groups. It has not been independently audited, so do not rely on it where lives or legal safety are at stake. No software can be guaranteed free of vulnerabilities.
+**Status: beta.** New features and fixes arrive often. See [how your chats are protected](docs/SECURITY.md).
 
 **Made by Sukh Randhawa** · [techydezires.com](https://techydezires.com)
 
@@ -16,13 +16,19 @@ curl -fsSL https://raw.githubusercontent.com/randhawa2132/anomychat/main/install
 
 It asks for your web address, whether to set up calls, and an administrator name, then installs everything. Run it again later to update. New to servers? The [setup guide](docs/GETTING_STARTED.md) explains each step in plain words.
 
+## Works on
+
+- **Android:** the AnomyChat app, with full-screen calls and alerts. This is where our work goes.
+- **Mac, Windows and Linux:** open your chat address in Chrome, Edge, Firefox or Safari. There is nothing to install.
+- **iPhone and iPad:** there is no iOS app, there won't be one, and frankly we don't give a fuck. Open the website in Safari, [add it to the Home Screen](docs/IPHONE.md), and pretend it came from the App Store.
+
 ## Documentation
 
 | I want to… | Read |
 | --- | --- |
 | Set up my own server, with no technical knowledge | **[Setup guide](docs/GETTING_STARTED.md)** |
 | Decide whether self-hosting suits my group, and compare it with Signal, WhatsApp, Telegram and Slack | [Why run your own messenger?](docs/WHY_SELF_HOST.md) |
-| Know what is protected and what is not | [Security and privacy](docs/SECURITY.md) |
+| See how chats, files and calls are protected | [Security and privacy](docs/SECURITY.md) |
 | Check hardware and software needs | [Requirements](docs/REQUIREMENTS.md) |
 | Look up deployment details and update steps | [Deployment reference](docs/DEPLOYMENT.md) |
 | Back up, restore and maintain it | [Operations](docs/OPERATIONS.md) |
@@ -43,7 +49,7 @@ It asks for your web address, whether to set up calls, and an administrator name
 - **Personal:** families, friends, clubs and sports teams who want photos, plans and calls in one private place, without phone numbers.
 - **Business:** sales and field teams, shops, trades, agencies and small offices who want staff chat on their own hardware, with accounts they control.
 
-See [examples for each](docs/WHY_SELF_HOST.md#who-uses-it-and-for-what), including where it does not fit.
+See [examples for each](docs/WHY_SELF_HOST.md#who-uses-it-and-for-what).
 
 ## What you need
 
@@ -63,14 +69,12 @@ The local web client opens at `http://127.0.0.1:5173/`. Follow [local developmen
 
 Run `npm ci`, then `npm ci --prefix infra/local/push`, then `npm test` for the test suite.
 
-## Current limits
+## Good to know
 
-- The server's operator can see who talks to whom and when, but not normally what is said. See [Security](docs/SECURITY.md).
-- Lose both your devices and your recovery key, and old messages cannot be recovered by anyone.
-- Android background alerts need your own Firebase project. The iPhone project must be built on a Mac and has no native background alerts.
-- Browsers cannot detect every screenshot or screen recording, and nothing stops a photo taken with another camera.
-- The admin panel has no second sign-in factor. Use a strong, unique password.
-- Each installation serves one group on one machine, with no automatic failover. Backups are your responsibility.
+- **Save your recovery key.** It opens your older chats on a new device, and nobody else can look it up for you.
+- **Group calls** are for up to 6 people.
+- **Android alerts while the app is closed** need your own free Firebase project. See [Android](docs/ANDROID.md).
+- **Backups** are set up by you, since the server is yours. See [Operations](docs/OPERATIONS.md).
 
 ## License
 

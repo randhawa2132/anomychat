@@ -40,6 +40,13 @@ export function createLimiter(limit, windowMs, maxKeys = 10000) {
   };
 }
 
+/** Who an account has blocked, and which rooms it muted until when. Read from its own account data. */
+export function cleanPreferences(ignored, mutes, now = Date.now()) {
+  const blocked = Object.keys(ignored?.ignored_users || {}).filter((id) => id.startsWith("@") && id.length <= 255).slice(0, 1000);
+  const muted = Object.fromEntries(Object.entries(mutes?.rooms || {}).filter(([id, until]) => id.startsWith("!") && id.length <= 255 && Number.isFinite(until) && until > now).slice(0, 1000));
+  return { blocked, muted };
+}
+
 /** Invited people ring only for the person who invited them, and only when both are in the same small room. Otherwise anyone sharing a large room could ring them. */
 export function ringableInvites(invites, caller, rooms, maxMembers) {
   const known = new Set(rooms.filter((members) => members?.includes(caller) && members.length <= maxMembers).flat());

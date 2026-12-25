@@ -9,104 +9,110 @@
     <script type="module" src="/admin.js"></script>
   </head>
   <body>
-    <main>
-      <header>
-        <div>
-          <p class="eyebrow">SERVER ADMINISTRATION</p>
-          <div class="admin-brand"><img id="admin-logo" src="/preview-icon" alt="" /><h1 id="admin-title">Admin panel</h1></div>
-          <p>Manage accounts and rooms from this PC.</p>
-        </div>
-        <a href="/" id="messenger-link">Open messenger</a>
-      </header>
+    <section id="login" class="login" aria-labelledby="login-title">
+      <form id="login-form" class="card">
+        <img class="logo" src="/preview-icon" alt="" />
+        <h1 id="login-title">Admin panel</h1>
+        <label>Username <input name="username" autocomplete="username" autocapitalize="none" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Sign in</button>
+      </form>
+    </section>
 
-      <p id="notice" role="status" aria-live="polite"></p>
+    <div id="dashboard" hidden>
+      <nav aria-label="Admin sections">
+        <div class="brand"><img class="logo" src="/preview-icon" alt="" /><strong id="admin-title">Admin</strong></div>
+        <button type="button" data-tab="overview">Overview</button>
+        <button type="button" data-tab="people">People <span id="user-count"></span></button>
+        <button type="button" data-tab="rooms">Rooms <span id="room-count"></span></button>
+        <button type="button" data-tab="requests">Password help <span id="request-count"></span></button>
+        <button type="button" data-tab="look">Name and icon</button>
+        <button type="button" data-tab="log">Log</button>
+        <div class="account"><small id="admin-name"></small><a href="/" id="messenger-link">Open messenger</a><button id="logout" type="button">Sign out</button></div>
+      </nav>
 
-      <section id="login" class="card" aria-labelledby="login-title">
-        <h2 id="login-title">Server administrator sign-in</h2>
-        <form id="login-form">
-          <label>Matrix username <input name="username" autocomplete="username" required placeholder="username" /></label>
-          <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
-          <button type="submit">Sign in</button>
-        </form>
-      </section>
-
-      <div id="dashboard" hidden>
-        <div class="toolbar">
-          <p>Signed in as <strong id="admin-name"></strong></p>
-          <button id="refresh" type="button">Refresh</button>
-          <button id="logout" type="button" class="secondary">Sign out</button>
-        </div>
-
-        <section class="card" aria-labelledby="health-title">
-          <h2 id="health-title">Server health</h2>
-          <div class="metric-grid">
-            <div><strong id="metric-users">—</strong><span>Accounts</span></div>
-            <div><strong id="metric-active">—</strong><span>Active in 24 hours</span></div>
-            <div><strong id="metric-rooms">—</strong><span>Rooms</span></div>
-            <div><strong id="metric-encrypted">—</strong><span>Encrypted rooms</span></div>
+      <main>
+        <section data-view="overview">
+          <h1>Overview</h1>
+          <div class="metrics">
+            <div><strong id="metric-users">–</strong><span>People</span></div>
+            <div><strong id="metric-active">–</strong><span>Active in 24 hours</span></div>
+            <div><strong id="metric-rooms">–</strong><span>Rooms</span></div>
+            <div><strong id="metric-encrypted">–</strong><span>Encrypted</span></div>
           </div>
-          <p id="matrix-health"></p>
-          <ul id="services"></ul>
+          <ul id="services" class="card"></ul>
         </section>
 
-        <section class="card" aria-labelledby="branding-title">
-          <h2 id="branding-title">App branding</h2>
-          <p class="hint">Set the name, color palette, and PNG icon/favicon for this installation. Refresh the messenger on each device after saving.</p>
-          <div class="brand-preview"><img id="branding-icon-preview" src="/preview-icon" alt="Current app icon" /><strong id="branding-name-preview">App name</strong><span>Current saved branding</span></div>
-          <form id="branding-form" class="inline-form">
+        <section data-view="people" hidden>
+          <header><h1>People</h1><input id="user-search" type="search" placeholder="Name, username or ID" aria-label="Find people" /><select id="user-filter" aria-label="Show"><option value="current">Current</option><option value="suspended">Suspended</option><option value="deleted">Deleted</option></select><button id="add-user" type="button">Add person</button></header>
+          <div id="users" class="card list"></div>
+        </section>
+
+        <section data-view="rooms" hidden>
+          <header><h1>Rooms</h1><input id="room-search" type="search" placeholder="Name or room ID" aria-label="Find rooms" /><button id="add-room" type="button">Add channel</button></header>
+          <div id="rooms" class="card list"></div>
+          <p class="hint">The names of private rooms are encrypted, so those show their members. You can never see what is written in encrypted rooms.</p>
+        </section>
+
+        <section data-view="requests" hidden>
+          <h1>Password help</h1>
+          <p class="hint">Check who is asking in person or by phone first. A reset signs out all their devices. They need their own recovery key to read old messages.</p>
+          <div id="password-requests" class="card list"></div>
+        </section>
+
+        <section data-view="look" hidden>
+          <h1>Name and icon</h1>
+          <form id="branding-form" class="card">
+            <div class="brand"><img class="logo" src="/preview-icon" alt="Current icon" /><strong id="branding-name-preview"></strong></div>
             <label>App name <input name="name" maxlength="40" required /></label>
-            <fieldset class="palette-field"><legend>Color palette</legend>
-              <div class="palette-preview" aria-label="Default palette: black, white, and warm clay">
-                <span class="palette-chip chip-ink"><i></i> Black <small>#171514</small></span>
-                <span class="palette-chip chip-paper"><i></i> White <small>#ffffff</small></span>
-                <span class="palette-chip chip-clay"><i></i> Warm clay <small>#d39e80</small></span>
-              </div>
-              <label>Accent color <input name="accent" type="color" value="#d39e80" required /></label>
-              <button class="secondary" id="reset-palette" type="button">Use warm clay</button>
-            </fieldset>
-            <label>Icon and favicon (PNG, up to 500 KB) <input name="icon" type="file" accept="image/png" /></label>
-            <button type="submit">Save branding changes</button>
+            <label>Accent color <span class="row"><input name="accent" type="color" value="#d39e80" required /><button class="secondary" id="reset-palette" type="button">Use warm clay</button></span></label>
+            <label>Icon (PNG, up to 500 KB) <input name="icon" type="file" accept="image/png" /></label>
+            <button type="submit">Save</button>
           </form>
         </section>
 
-        <section class="card" aria-labelledby="accounts-title">
-          <h2 id="accounts-title">Accounts <span id="user-count"></span></h2>
-          <form id="create-form" class="inline-form">
-            <label>New username <input name="username" pattern="[a-z0-9._=-]{1,64}" required placeholder="new_user" /></label>
-            <label>Temporary password <input name="password" type="password" minlength="12" required autocomplete="new-password" /></label>
-            <button type="submit">Create account</button>
-          </form>
-          <p class="hint">Give the password to the user privately. Suspending an account is reversible; deactivation is intentionally unavailable here because it removes device and recovery keys.</p>
-          <label>Find account <input id="user-search" type="search" placeholder="Name or Matrix ID" /></label>
-          <div class="table-wrap"><table><thead><tr><th>Account</th><th>Last active</th><th>Created</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody id="users"></tbody></table></div>
+        <section data-view="log" hidden>
+          <h1>Log</h1>
+          <p class="hint">What administrators changed here, newest first.</p>
+          <div id="audit-entries" class="card list"></div>
         </section>
+      </main>
+    </div>
 
-        <section class="card" aria-labelledby="password-requests-title">
-          <h2 id="password-requests-title">Password help requests <span id="password-request-count"></span></h2>
-          <p class="hint">Verify the person's identity through a trusted channel before resetting a password. A reset signs out every device. The person needs their separate Matrix recovery key to restore encrypted history. Give the temporary password privately; it is not stored here.</p>
-          <div class="table-wrap"><table><thead><tr><th>Requested</th><th>Account</th><th>Action</th></tr></thead><tbody id="password-requests"></tbody></table></div>
-        </section>
+    <dialog id="details" aria-labelledby="details-title"><header><h2 id="details-title"></h2><button class="secondary" id="details-close" type="button">Close</button></header><div id="details-body"></div></dialog>
 
-        <section class="card" aria-labelledby="rooms-title">
-          <h2 id="rooms-title">Rooms <span id="room-count"></span></h2>
-          <p class="hint">Room metadata is visible to server admins. Encrypted message contents are not, with one exception: this account stays in the announcement rooms it creates in order to post, and a joined member receives that room's message keys. Province channels are handed to their members and this account leaves them.</p>
-          <form id="channel-form" class="inline-form">
-            <label>Channel name <input name="name" maxlength="120" required placeholder="Alberta Sales" /></label>
-            <label>Type <select name="kind"><option value="province">Province channel</option><option value="announcements">Company announcements</option></select></label>
-            <label id="province-field">Province or territory <select name="province"><option>Alberta</option><option>British Columbia</option><option>Manitoba</option><option>New Brunswick</option><option>Newfoundland and Labrador</option><option>Northwest Territories</option><option>Nova Scotia</option><option>Nunavut</option><option>Ontario</option><option>Prince Edward Island</option><option>Quebec</option><option>Saskatchewan</option><option>Yukon</option></select></label>
-            <label>Invite Matrix IDs (comma separated; for a province channel the first becomes its moderator) <input name="invite" required placeholder="@alice:chat.example.com, @bob:chat.example.com" /></label>
-            <button type="submit">Create encrypted channel</button>
-          </form>
-          <label>Find room <input id="room-search" type="search" placeholder="Name or room ID" /></label>
-          <div class="table-wrap"><table><thead><tr><th>Room</th><th>Members</th><th>Encrypted</th><th>Visibility</th><th>Action</th></tr></thead><tbody id="rooms"></tbody></table></div>
-        </section>
-        <section class="card" aria-labelledby="audit-title">
-          <h2 id="audit-title">Admin action log</h2>
-          <p class="hint">Records account, device, and branding changes made through this local panel. Message contents are never logged here.</p>
-          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Target</th></tr></thead><tbody id="audit-entries"></tbody></table></div>
-        </section>
-      </div>
-      <dialog id="details-dialog" aria-labelledby="details-title"><h2 id="details-title"></h2><div id="details-body"></div><div id="details-actions"></div><button id="details-close" class="secondary" type="button">Close</button></dialog>
-    </main>
+    <dialog id="user-dialog" aria-labelledby="user-dialog-title">
+      <form id="create-form">
+        <h2 id="user-dialog-title">Add person</h2>
+        <label>Username <input name="username" pattern="[a-z0-9._=\-]{1,64}" title="Small letters, numbers, dots and dashes" autocapitalize="none" autocomplete="off" required /></label>
+        <label>Temporary password (at least 12 characters) <input name="password" type="password" minlength="12" maxlength="256" required autocomplete="new-password" /></label>
+        <p class="hint">Each username can be used only once. Give the password to the person privately.</p>
+        <div class="row"><button type="submit">Create account</button><button class="secondary" type="button" data-close>Cancel</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="room-dialog" aria-labelledby="room-dialog-title">
+      <form id="channel-form">
+        <h2 id="room-dialog-title">Add channel</h2>
+        <label>Name <input name="name" maxlength="120" required /></label>
+        <label>Type <select name="kind"><option value="province">Province channel</option><option value="announcements">Company announcements</option></select></label>
+        <label id="province-field">Province or territory <select name="province"><option>Alberta</option><option>British Columbia</option><option>Manitoba</option><option>New Brunswick</option><option>Newfoundland and Labrador</option><option>Northwest Territories</option><option>Nova Scotia</option><option>Nunavut</option><option>Ontario</option><option>Prince Edward Island</option><option>Quebec</option><option>Saskatchewan</option><option>Yukon</option></select></label>
+        <label>Usernames to invite, separated by commas <input name="invite" autocapitalize="none" required /></label>
+        <p class="hint" id="channel-hint"></p>
+        <div class="row"><button type="submit">Create channel</button><button class="secondary" type="button" data-close>Cancel</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="confirm" aria-labelledby="confirm-title">
+      <form id="confirm-form">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <label id="confirm-option" class="check"><input type="checkbox" name="option" /> <span></span></label>
+        <label id="confirm-word"><span></span> <input name="word" autocomplete="off" autocapitalize="none" /></label>
+        <div class="row"><button type="submit" class="warn"></button><button class="secondary" type="button" data-close>Cancel</button></div>
+      </form>
+    </dialog>
+
+    <p id="notice" popover="manual" role="status" aria-live="polite"></p>
   </body>
 </html>

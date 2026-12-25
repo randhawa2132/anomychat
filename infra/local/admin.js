@@ -5,30 +5,45 @@ $("messenger-link").href = location.hostname.startsWith("admin.")
 let ownUserId = "";
 let users = [];
 let rooms = [];
+let noticeTimer;
 
 function notice(message, error = false) {
+  clearTimeout(noticeTimer);
   $("notice").textContent = message;
   $("notice").classList.toggle("error", error);
+  // Opening it again puts it above any window.
+  $("notice").hidePopover();
+  $("notice").showPopover();
+  noticeTimer = setTimeout(() => $("notice").hidePopover(), error ? 9000 : 5000);
 }
 
-function applyBranding(branding) {
-  if (!branding || typeof branding.name !== "string") return;
-  $("admin-title").textContent = `${branding.name} admin`;
-  $("branding-name-preview").textContent = branding.name;
-  $("admin-logo").src = `/preview-icon?v=${Date.now()}`;
-  document.querySelector('link[rel="icon"]').href = $("admin-logo").src;
-  document.title = `${branding.name} · Admin`;
+function make(tag, className = "", text = "") {
+  const item = document.createElement(tag);
+  item.className = className;
+  item.textContent = text;
+  return item;
 }
 
-async function api(path, method = "GET", body) {
-  const response = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+function button(text, className, run) {
+  const item = make("button", className, text);
+  item.type = "button";
+  item.addEventListener("click", () => busy(item, run));
+  return item;
+}
+
+/** Runs an action with its button switched off, and shows what went wrong. */
+async function busy(item, run) {
+  item.disabled = true;
+  try { await run(); }
+  catch (error) { notice(error.message, true); }
+  finally { item.disabled = false; }
+}
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
-  // A proxy error page is not JSON, so do not let the parse failure surface instead
-  // of the status.
+  // A proxy error page is not JSON, so report its status instead.
   const data = await response.json().catch(() => null);
   if (response.status === 401 && ownUserId) location.replace("/");
   if (!response.ok) throw new Error(data?.error || `Request failed (${response.status}).`);
@@ -36,238 +51,239 @@ async function api(path, method = "GET", body) {
   return data;
 }
 
-function cell(row, value) {
-  const item = document.createElement("td");
-  item.textContent = value;
-  row.append(item);
+const millis = (value) => typeof value === "string" ? Date.parse(value) : value < 1e11 ? value * 1000 : value;
+function when(value) {
+  const at = millis(value);
+  if (!(at > 0)) return "Never";
+  const minutes = Math.floor((Date.now() - at) / 60000);
+  if (minutes < 1) return "Now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ago`;
+  return new Date(at).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+const username = (userId) => userId.slice(1).split(":")[0];
+const personName = (user) => user.displayname || username(user.name);
+const roomName = (room) => {
+  if (room.name) return room.name;
+  const people = (room.people || []).slice(0, 4).map((id) => personName(users.find((user) => user.name === id) || { name: id }));
+  const more = (room.joined_members || 0) - people.length;
+  return people.length ? `${people.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : room.joined_members ? `Private room (${room.joined_members} ${room.joined_members === 1 ? "member" : "members"})` : "Empty room";
+};
+
+/** Asks before something serious. With a word, it has to be typed. Resolves to null when cancelled. */
+function ask({ title, text, action, word = "", option = "" }) {
+  const dialog = $("confirm");
+  const form = $("confirm-form");
+  form.reset();
+  $("confirm-title").textContent = title;
+  $("confirm-text").textContent = text;
+  $("confirm-option").hidden = !option;
+  $("confirm-option").querySelector("span").textContent = option;
+  $("confirm-word").hidden = !word;
+  $("confirm-word").querySelector("span").textContent = `Type ${word} to confirm`;
+  const submit = form.querySelector("[type=submit]");
+  submit.textContent = action;
+  const check = () => { submit.disabled = Boolean(word) && form.elements.word.value.trim() !== word; };
+  check();
+  form.elements.word.oninput = check;
+  dialog.showModal();
+  if (word) form.elements.word.focus();
+  return new Promise((resolve) => {
+    let result = null;
+    form.onsubmit = (event) => { event.preventDefault(); result = { option: form.elements.option.checked }; dialog.close(); };
+    dialog.onclose = () => resolve(result);
+  });
+}
+
+function showTab(name) {
+  const tab = document.querySelector(`nav [data-tab="${CSS.escape(name)}"]`) ? name : "overview";
+  for (const item of document.querySelectorAll("nav [data-tab]")) {
+    if (item.dataset.tab === tab) item.setAttribute("aria-current", "page"); else item.removeAttribute("aria-current");
+  }
+  for (const view of document.querySelectorAll("[data-view]")) view.hidden = view.dataset.view !== tab;
+}
+
+function openDetails(title, ...content) {
+  $("details-title").textContent = title;
+  $("details-body").replaceChildren(...content);
+  if (!$("details").open) $("details").showModal();
+}
+
+function listItem(face, title, below, side, open) {
+  const item = make(open ? "button" : "div", "item");
+  if (open) { item.type = "button"; item.addEventListener("click", () => busy(item, open)); }
+  const main = make("span", "main");
+  main.append(make("strong", "", title), below);
+  const end = make("span", "side");
+  end.append(...side);
+  item.append(...(face ? [make("span", "face", face)] : []), main, end);
   return item;
 }
 
-function timeLabel(value) {
-  if (!Number.isFinite(value) || value <= 0) return "Unknown";
-  const date = new Date(value < 1e11 ? value * 1000 : value);
-  return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString();
-}
-
-function timeMillis(value) { return value < 1e11 ? value * 1000 : value; }
-
-function showDetails(title, lines, actions = []) {
-  $("details-title").textContent = title;
-  const body = $("details-body");
-  body.replaceChildren(...lines.map((line) => {
-    const item = document.createElement("p");
-    item.textContent = line;
-    return item;
-  }));
-  $("details-actions").replaceChildren(...actions);
-  $("details-dialog").showModal();
-}
-
-function renderAudit(entries) {
-  const body = $("audit-entries");
-  body.replaceChildren();
-  for (const entry of entries) {
-    const row = document.createElement("tr");
-    cell(row, timeLabel(Date.parse(entry.at)));
-    cell(row, entry.actor || "Unknown");
-    cell(row, entry.action || "Unknown");
-    cell(row, entry.target || "");
-    body.append(row);
-  }
-}
-
-function renderPasswordRequests(requests) {
-  const body = $("password-requests");
-  body.replaceChildren();
-  $("password-request-count").textContent = `(${requests.length})`;
-  for (const request of requests) {
-    const row = document.createElement("tr");
-    cell(row, timeLabel(Date.parse(request.at)));
-    cell(row, request.userId);
-    const actions = document.createElement("td");
-    const reset = document.createElement("button");
-    reset.type = "button";
-    reset.textContent = "Set temporary password";
-    reset.addEventListener("click", () => {
-      const submit = document.createElement("button");
-      submit.type = "button";
-      submit.textContent = "Reset password and sign out devices";
-      showDetails(`Reset ${request.userId}`, ["Verify this person's identity through a trusted channel first. Record the temporary password before clicking Reset, then give it privately to the person. Their Matrix recovery key remains separate."], [submit]);
-      const label = document.createElement("label");
-      label.textContent = "Temporary password (12–256 characters)";
-      const input = document.createElement("input");
-      input.type = "password";
-      input.autocomplete = "new-password";
-      input.minLength = 12;
-      input.maxLength = 256;
-      label.append(input);
-      $("details-body").append(label);
-      input.focus();
-      submit.addEventListener("click", async () => {
-        if (input.value.length < 12 || input.value.length > 256) { notice("Use a password of 12–256 characters.", true); return; }
-        submit.disabled = true;
-        try {
-          await api("/api/password-requests/reset", "POST", { id: request.id, password: input.value });
-          input.value = "";
-          $("details-dialog").close();
-          notice(`Reset ${request.userId}. Give the temporary password privately. Their Matrix recovery key remains separate.`);
-          await refresh();
-        } catch (error) { notice(error.message, true); submit.disabled = false; }
-      });
-    });
-    const dismiss = document.createElement("button");
-    dismiss.type = "button";
-    dismiss.className = "secondary";
-    dismiss.textContent = "Dismiss";
-    dismiss.addEventListener("click", async () => {
-      dismiss.disabled = true;
-      try { await api("/api/password-requests/dismiss", "POST", { id: request.id }); await refresh(); }
-      catch (error) { notice(error.message, true); dismiss.disabled = false; }
-    });
-    actions.append(reset, dismiss);
-    row.append(actions);
-    body.append(row);
-  }
-  if (!requests.length) {
-    const row = document.createElement("tr");
-    cell(row, "No pending requests.").colSpan = 3;
-    body.append(row);
-  }
+function fill(id, items, empty) {
+  $(id).replaceChildren(...(items.length ? items : [make("p", "empty", empty)]));
 }
 
 function renderUsers() {
   const search = $("user-search").value.trim().toLowerCase();
-  const body = $("users");
-  body.replaceChildren();
-  for (const user of users.filter((item) => `${item.name} ${item.displayname || ""}`.toLowerCase().includes(search))) {
-    const row = document.createElement("tr");
-    const name = cell(row, user.displayname || user.name);
-    if (user.displayname) {
-      const id = document.createElement("small");
-      id.textContent = user.name;
-      name.append(id);
-    }
-    cell(row, timeLabel(user.last_seen_ts));
-    cell(row, timeLabel(user.creation_ts));
-    cell(row, user.admin ? "Admin" : "Member");
-    cell(row, user.deactivated ? "Deactivated" : user.suspended ? "Suspended" : "Active");
-    const action = document.createElement("td");
-    const details = document.createElement("button");
-    details.type = "button";
-    details.className = "secondary";
-    details.textContent = "Details";
-    details.addEventListener("click", async () => {
-      details.disabled = true;
-      try {
-        const result = await api(`/api/user-details?id=${encodeURIComponent(user.name)}`);
-        const actions = result.admin || result.name === ownUserId ? [] : result.devices.map((device) => {
-          const revoke = document.createElement("button");
-          revoke.type = "button";
-          revoke.className = "warn";
-          revoke.textContent = `Revoke ${device.display_name || device.device_id}`;
-          revoke.addEventListener("click", async () => {
-            if (!confirm(`Revoke device ${device.device_id} for ${result.name}? It will be signed out and may lose encrypted history unless its recovery key is saved.`)) return;
-            revoke.disabled = true;
-            try {
-              await api("/api/revoke-device", "POST", { userId: result.name, deviceId: device.device_id });
-              $("details-dialog").close();
-              notice(`Revoked ${device.device_id} for ${result.name}.`);
-              await refresh();
-            } catch (error) { notice(error.message, true); revoke.disabled = false; }
-          });
-          return revoke;
-        });
-        showDetails(result.displayname || result.name, [result.name,
-          `${result.joinedRooms.length} joined room(s)`,
-          ...result.joinedRooms.map((id) => `Room: ${id}`),
-          `${result.devices.length} device(s)`,
-          ...result.devices.map((device) => `Device: ${device.display_name || device.device_id} · Last active: ${timeLabel(device.last_seen_ts)}`)], actions);
-      } catch (error) { notice(error.message, true); }
-      finally { details.disabled = false; }
-    });
-    action.append(details);
-    if (!user.admin && !user.deactivated && user.name !== ownUserId) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = user.suspended ? "secondary" : "warn";
-      button.textContent = user.suspended ? "Unsuspend" : "Suspend";
-      button.addEventListener("click", async () => {
-        const suspend = !user.suspended;
-        if (!confirm(`${suspend ? "Suspend" : "Unsuspend"} ${user.name}?`)) return;
-        button.disabled = true;
-        try {
-          await api("/api/suspend", "POST", { userId: user.name, suspend });
-          notice(`${user.name} ${suspend ? "suspended" : "unsuspended"}.`);
-          await refresh();
-        } catch (error) { notice(error.message, true); button.disabled = false; }
-      });
-      action.append(button);
-    }
-    row.append(action);
-    body.append(row);
+  const filter = $("user-filter").value;
+  const shown = users.filter((user) => (filter === "deleted" ? user.deactivated : !user.deactivated && (filter === "current" || user.suspended))
+    && `${user.name} ${user.displayname || ""} ${user.memberId} ${user.memberId.replace("-", "")}`.toLowerCase().includes(search));
+  fill("users", shown.map((user) => {
+    const below = make("small", "", `${user.name} · `);
+    below.append(make("code", "", user.memberId));
+    const tag = user.deactivated ? make("span", "tag bad", "Deleted") : user.suspended ? make("span", "tag bad", "Suspended") : user.admin ? make("span", "tag", "Admin") : null;
+    return listItem(personName(user)[0], personName(user), below, tag ? [tag] : [when(user.last_seen_ts)], () => openUser(user));
+  }), search ? "Nobody matches." : filter === "current" ? "No people yet." : "Nobody here.");
+}
+
+async function openUser(user) {
+  const info = await api(`/api/user-details?id=${encodeURIComponent(user.name)}`);
+  const id = make("p");
+  id.append(`${user.name} · ID `, make("code", "", info.memberId));
+  const canChange = !info.admin && !info.deactivated && info.name !== ownUserId;
+  const content = [id, make("small", "", `Created ${when(user.creation_ts)} · last seen ${when(user.last_seen_ts)}`)];
+  if (!info.deactivated) {
+    content.push(make("h3", "", `Devices (${info.devices.length})`), ...info.devices.map((device) => {
+      const name = device.display_name || device.device_id;
+      return listItem("", name, make("small", "", `Last seen ${when(device.last_seen_ts)}`), canChange ? [button("Sign out", "secondary", async () => {
+        if (!await ask({ title: `Sign out ${name}?`, text: `${personName(user)} needs their recovery key to read old messages on that device again.`, action: "Sign out" })) return;
+        await api("/api/revoke-device", { userId: info.name, deviceId: device.device_id });
+        notice(`${name} is signed out.`);
+        await openUser(user);
+      })] : []);
+    }));
+    content.push(make("h3", "", `Rooms (${info.joinedRooms.length})`), ...info.joinedRooms.map((roomId) => {
+      const room = rooms.find((item) => item.room_id === roomId);
+      return listItem("", room ? roomName(room) : roomId, make("small", "", room ? `${room.joined_members || 0} members` : ""), []);
+    }));
   }
+  if (canChange) {
+    const actions = make("div", "actions");
+    actions.append(button(info.suspended ? "Let back in" : "Suspend", "secondary", async () => {
+      const suspend = !info.suspended;
+      if (suspend && !await ask({ title: `Suspend ${personName(user)}?`, text: "They can no longer send messages or join rooms. You can undo this at any time.", action: "Suspend" })) return;
+      await api("/api/suspend", { userId: info.name, suspend });
+      $("details").close();
+      notice(`${personName(user)} is ${suspend ? "suspended" : "active again"}.`);
+      await refresh();
+    }), button("Delete person", "warn", () => deleteUser(user)));
+    content.push(actions);
+  }
+  openDetails(personName(user), ...content);
+}
+
+async function deleteUser(user) {
+  const answer = await ask({
+    title: `Delete ${personName(user)}?`,
+    text: "This cannot be undone. They are signed out everywhere and leave every room. Messages they already sent stay with the people who received them.\n\nThe username can never be used again.",
+    option: "Also delete the photos and files they sent", action: "Delete person", word: username(user.name),
+  });
+  if (!answer) return;
+  await api("/api/delete-user", { userId: user.name, files: answer.option });
+  $("details").close();
+  notice(`${personName(user)} is deleted.`);
+  await refresh();
 }
 
 function renderRooms() {
   const search = $("room-search").value.trim().toLowerCase();
-  const body = $("rooms");
-  body.replaceChildren();
-  for (const room of rooms.filter((item) => `${item.name || ""} ${item.room_id}`.toLowerCase().includes(search))) {
-    const row = document.createElement("tr");
-    const name = cell(row, room.name || "Unnamed room");
-    const id = document.createElement("small");
-    id.textContent = room.room_id;
-    name.append(id);
-    cell(row, String(room.joined_members || 0));
-    cell(row, room.encryption ? "Yes" : "No");
-    cell(row, room.public ? "Public" : "Private");
-    const action = document.createElement("td");
-    const details = document.createElement("button");
-    details.type = "button";
-    details.className = "secondary";
-    details.textContent = "Members";
-    details.addEventListener("click", async () => {
-      details.disabled = true;
-      try {
-        const result = await api(`/api/room-details?id=${encodeURIComponent(room.room_id)}`);
-        showDetails(room.name || room.room_id, [room.room_id, `${result.members.length} joined member(s)`, ...result.members]);
-      } catch (error) { notice(error.message, true); }
-      finally { details.disabled = false; }
+  const shown = rooms.filter((room) => `${roomName(room)} ${room.room_id}`.toLowerCase().includes(search));
+  fill("rooms", shown.map((room) => {
+    const count = room.joined_members || 0;
+    const below = make("small", "", `${count} ${count === 1 ? "member" : "members"}${room.name ? "" : " · name is encrypted"}`);
+    const tags = [...(room.encryption ? [] : [make("span", "tag bad", "Not encrypted")]), ...(room.public ? [make("span", "tag bad", "Public")] : [])];
+    return listItem("#", roomName(room), below, tags, () => openRoom(room));
+  }), search ? "No room matches." : "No rooms yet.");
+}
+
+async function openRoom(room) {
+  const { members } = await api(`/api/room-details?id=${encodeURIComponent(room.room_id)}`);
+  const actions = make("div", "actions");
+  actions.append(button("Delete room", "warn", async () => {
+    const typed = room.name?.trim() || room.room_id.slice(1, 7);
+    if (!await ask({ title: `Delete ${roomName(room)}?`, text: `This cannot be undone. Everyone is removed and all its messages are erased from the server.\n\nRoom ID: ${room.room_id}`, action: "Delete room", word: typed })) return;
+    const result = await api("/api/delete-room", { roomId: room.room_id });
+    $("details").close();
+    notice(result.finished ? `${roomName(room)} is deleted.` : `${roomName(room)} is still being deleted. Large rooms take a few minutes.`);
+    await refresh();
+  }));
+  openDetails(roomName(room), make("small", "", room.room_id), make("h3", "", `Members (${members.length})`), ...members.map((id) => {
+    const user = users.find((item) => item.name === id);
+    return listItem((user ? personName(user) : username(id))[0], user ? personName(user) : username(id), make("small", "", id), []);
+  }), actions);
+}
+
+function renderRequests(requests) {
+  $("request-count").textContent = requests.length || "";
+  $("request-count").className = requests.length ? "waiting" : "";
+  fill("password-requests", requests.map((request) => listItem(username(request.userId)[0], username(request.userId), make("small", "", `Asked ${when(request.at)}`), [
+    button("Reset", "", () => resetPassword(request)),
+    " ",
+    button("Dismiss", "secondary", async () => { await api("/api/password-requests/dismiss", { id: request.id }); await refresh(); }),
+  ])), "Nobody is waiting for help.");
+}
+
+function resetPassword(request) {
+  const form = make("form");
+  const label = make("label", "", "Temporary password (at least 12 characters)");
+  const input = make("input");
+  Object.assign(input, { type: "password", autocomplete: "new-password", minLength: 12, maxLength: 256, required: true });
+  label.append(input);
+  const submit = make("button", "", "Reset and sign out devices");
+  form.append(make("p", "hint", "Write the password down first, then give it to them privately."), label, submit);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void busy(submit, async () => {
+      await api("/api/password-requests/reset", { id: request.id, password: input.value });
+      $("details").close();
+      notice(`Password reset for ${username(request.userId)}.`);
+      await refresh();
     });
-    action.append(details);
-    row.append(action);
-    body.append(row);
-  }
+  });
+  openDetails(`Reset ${username(request.userId)}`, form);
+  input.focus();
+}
+
+const actionNames = {
+  "create-account": "Created account", "delete-account": "Deleted account", "delete-account-and-files": "Deleted account and files", "suspend-account": "Suspended", "unsuspend-account": "Let back in",
+  "revoke-device": "Signed out device", "reset-password": "Reset password", "dismiss-password-request": "Dismissed password request",
+  "create-channel": "Created channel", "delete-room": "Deleted room", "update-branding": "Changed name or icon",
+};
+function renderAudit(entries) {
+  fill("audit-entries", entries.map((entry) => listItem("", actionNames[entry.action] || entry.action || "Unknown", make("small", "", entry.target || ""), [`${username(entry.actor || "@unknown:")} · ${when(entry.at)}`])), "Nothing yet.");
+}
+
+function applyBranding(branding) {
+  if (typeof branding?.name !== "string") return;
+  $("admin-title").textContent = $("branding-name-preview").textContent = branding.name;
+  document.title = `${branding.name} admin`;
+  for (const image of document.querySelectorAll(".logo")) image.src = `/preview-icon?v=${encodeURIComponent(branding.icon || "")}`;
 }
 
 async function refresh() {
-  const [health, accounts, roomData, branding, audit, passwordRequests] = await Promise.all([
-    api("/api/health"), api("/api/users"), api("/api/rooms"), api("/api/branding"), api("/api/audit"), api("/api/password-requests"),
-  ]);
-  $("branding-form").elements.name.value = branding.name;
-  $("branding-form").elements.accent.value = branding.accent;
-  $("branding-form").style.setProperty("--preview-accent", branding.accent);
-  applyBranding(branding);
-  $("branding-icon-preview").src = `/preview-icon?v=${Date.now()}`;
-  $("matrix-health").textContent = `Matrix API: ${health.matrix}`;
-  $("services").replaceChildren(...health.containers.map((item) => {
-    const line = document.createElement("li");
-    line.textContent = `${item.service}: ${item.state}${item.health ? ` (${item.health})` : ""}`;
-    return line;
-  }));
+  const [health, accounts, roomData, branding, audit, help] = await Promise.all(
+    ["health", "users", "rooms", "branding", "audit", "password-requests"].map((name) => api(`/api/${name}`)),
+  );
   users = accounts.users;
   rooms = roomData.rooms;
-  $("user-count").textContent = `(${accounts.total})`;
-  $("room-count").textContent = `(${roomData.total})`;
-  $("metric-users").textContent = String(accounts.total);
-  $("metric-active").textContent = String(users.filter((user) => user.last_seen_ts && Date.now() - timeMillis(user.last_seen_ts) < 86400000).length);
-  $("metric-rooms").textContent = String(roomData.total);
-  $("metric-encrypted").textContent = String(rooms.filter((room) => room.encryption).length);
-  if (accounts.truncated || roomData.truncated) notice("Showing the first 1,000 accounts or rooms. Search is limited to those entries.");
+  const current = users.filter((user) => !user.deactivated);
+  $("user-count").textContent = $("metric-users").textContent = String(current.length);
+  $("room-count").textContent = $("metric-rooms").textContent = String(roomData.total);
+  $("metric-active").textContent = String(current.filter((user) => user.last_seen_ts && Date.now() - millis(user.last_seen_ts) < 86400000).length);
+  $("metric-encrypted").textContent = `${rooms.filter((room) => room.encryption).length} of ${rooms.length}`;
+  $("services").replaceChildren(make("li", "", `Chat server: ${health.matrix}`), ...health.containers.map((item) => make("li", "", `${item.service}: ${item.state}${item.health ? ` (${item.health})` : ""}`)));
+  if (accounts.truncated || roomData.truncated) notice("Only the first 1,000 people or rooms are shown.");
+  // Keep a name that is being edited.
+  if (!$("branding-form").contains(document.activeElement)) {
+    $("branding-form").elements.name.value = branding.name;
+    $("branding-form").elements.accent.value = branding.accent;
+  }
+  applyBranding(branding);
   renderUsers();
   renderRooms();
   renderAudit(audit.entries);
-  renderPasswordRequests(passwordRequests.requests);
+  renderRequests(help.requests);
 }
 
 async function signedIn(userId) {
@@ -275,115 +291,90 @@ async function signedIn(userId) {
   $("admin-name").textContent = userId;
   $("login").hidden = true;
   $("dashboard").hidden = false;
+  showTab(location.hash.slice(1));
   await refresh();
 }
 
-$("login-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = event.target.querySelector("button");
-  const values = new FormData(event.target);
-  button.disabled = true;
-  notice("Signing in…");
-  try {
-    const result = await api("/api/login", "POST", {
-      username: values.get("username"), password: values.get("password"),
-    });
-    event.target.elements.password.value = "";
-    await signedIn(result.userId);
-    notice("Signed in.");
-  } catch (error) { notice(error.message, true); }
-  finally { button.disabled = false; }
+function onSubmit(id, run) {
+  $(id).addEventListener("submit", (event) => {
+    event.preventDefault();
+    void busy(event.target.querySelector("[type=submit]"), () => run(event.target));
+  });
+}
+
+onSubmit("login-form", async (form) => {
+  const result = await api("/api/login", { username: form.elements.username.value, password: form.elements.password.value });
+  form.elements.password.value = "";
+  await signedIn(result.userId);
 });
 
-$("create-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = event.target.querySelector("button");
-  const values = new FormData(event.target);
-  button.disabled = true;
-  try {
-    const result = await api("/api/users", "POST", {
-      username: values.get("username"), password: values.get("password"),
-    });
-    event.target.reset();
-    notice(`Created ${result.userId}. Give the password privately to its owner.`);
-    await refresh();
-  } catch (error) { notice(error.message, true); }
-  finally { button.disabled = false; }
+onSubmit("create-form", async (form) => {
+  const result = await api("/api/users", { username: form.elements.username.value, password: form.elements.password.value });
+  form.reset();
+  $("user-dialog").close();
+  notice(`${username(result.userId)} is created. Give them the password privately.`);
+  await refresh();
 });
 
-$("channel-form").elements.kind.addEventListener("change", (event) => {
-  const province = event.target.value === "province";
+function channelKind() {
+  const form = $("channel-form");
+  const province = form.elements.kind.value === "province";
   $("province-field").hidden = !province;
-  $("channel-form").elements.invite.required = province;
-});
-$("channel-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.target;
-  const button = form.querySelector("button[type=submit]");
-  button.disabled = true;
-  const kind = form.elements.kind.value;
-  try {
-    const result = await api("/api/channels", "POST", {
-      name: form.elements.name.value,
-      kind,
-      province: form.elements.province.value,
-      invite: form.elements.invite.value.split(",").map((value) => value.trim()).filter(Boolean),
-    });
-    form.reset();
-    // reset() restores the province kind, which requires an invitee.
-    $("province-field").hidden = false;
-    form.elements.invite.required = true;
-    const staysJoined = kind === "announcements"
-      ? " Your administrator account stays in this announcement room to post, so it also receives that room's message keys."
-      : " Warning: your administrator account could not leave this province channel, so it still receives that room's message keys. Leave it from a messenger client.";
-    notice(`Created encrypted channel ${result.roomId}. Invitees can join it in the messenger.${result.adminJoined ? staysJoined : ""}`);
-    await refresh();
-  } catch (error) { notice(error.message, true); }
-  finally { button.disabled = false; }
+  form.elements.invite.required = province;
+  $("channel-hint").textContent = province
+    ? "The first person runs the channel. You leave it, so you cannot read it."
+    : "Only administrators can post. You stay in the channel to do so.";
+}
+onSubmit("channel-form", async (form) => {
+  const announcement = form.elements.kind.value === "announcements";
+  const server = ownUserId.slice(ownUserId.indexOf(":"));
+  const result = await api("/api/channels", {
+    name: form.elements.name.value, kind: form.elements.kind.value, province: form.elements.province.value,
+    invite: form.elements.invite.value.split(",").map((value) => value.trim()).filter(Boolean).map((value) => value.includes(":") ? value : `@${value.replace(/^@/, "")}${server}`),
+  });
+  const stuck = result.adminJoined && !announcement;
+  form.reset();
+  channelKind();
+  $("room-dialog").close();
+  notice(stuck ? "The channel is created, but your account could not leave it and can still read it. Leave it from the messenger." : "The channel is created and people are invited.", stuck);
+  await refresh();
 });
 
-$("branding-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.target;
-  const button = form.querySelector("button[type=submit]");
+onSubmit("branding-form", async (form) => {
   const file = form.elements.icon.files[0];
-  if (file && (file.type !== "image/png" || file.size > 512000)) { notice("Choose a PNG icon smaller than 500 KB.", true); return; }
-  button.disabled = true;
-  try {
-    const body = { name: form.elements.name.value, accent: form.elements.accent.value };
-    if (file) body.iconData = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(new Error("Could not read the icon."));
-      reader.readAsDataURL(file);
-    });
-    const saved = await api("/api/branding", "POST", body);
-    form.elements.icon.value = "";
-    applyBranding(saved);
-    $("branding-icon-preview").src = `/preview-icon?v=${Date.now()}`;
-    notice("Branding saved. The messenger updates on focus or within 15 seconds; reload mobile pages to update the installed app icon.");
-  } catch (error) { notice(error.message, true); }
-  finally { button.disabled = false; }
+  if (file && (file.type !== "image/png" || file.size > 512000)) throw new Error("Choose a PNG icon smaller than 500 KB.");
+  const body = { name: form.elements.name.value, accent: form.elements.accent.value };
+  if (file) body.iconData = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read the icon."));
+    reader.readAsDataURL(file);
+  });
+  applyBranding(await api("/api/branding", body));
+  form.elements.icon.value = "";
+  notice("Saved. The messenger updates within 15 seconds.");
 });
 
-$("branding-form").elements.accent.addEventListener("input", (event) => {
-  $("branding-form").style.setProperty("--preview-accent", event.target.value);
-});
-$("reset-palette").addEventListener("click", () => {
-  $("branding-form").elements.accent.value = "#d39e80";
-  $("branding-form").style.setProperty("--preview-accent", "#d39e80");
-});
-
-$("refresh").addEventListener("click", () => refresh().then(() => notice("Updated.")).catch((error) => notice(error.message, true)));
+for (const item of document.querySelectorAll("nav [data-tab]")) item.addEventListener("click", () => { location.hash = item.dataset.tab; });
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+for (const item of document.querySelectorAll("[data-close]")) item.addEventListener("click", () => item.closest("dialog").close());
+$("reset-palette").addEventListener("click", () => { $("branding-form").elements.accent.value = "#d39e80"; });
 $("logout").addEventListener("click", async () => {
-  await api("/api/logout", "POST", {}).catch(() => {});
+  await api("/api/logout", {}).catch(() => {});
   // Clears every name, room and log entry from the page.
   location.replace("/");
 });
+$("add-user").addEventListener("click", () => $("user-dialog").showModal());
+$("add-room").addEventListener("click", () => $("room-dialog").showModal());
+$("channel-form").elements.kind.addEventListener("change", channelKind);
 $("user-search").addEventListener("input", renderUsers);
+$("user-filter").addEventListener("change", renderUsers);
 $("room-search").addEventListener("input", renderRooms);
-$("details-close").addEventListener("click", () => $("details-dialog").close());
-$("details-dialog").addEventListener("close", () => { for (const input of $("details-body").querySelectorAll('input[type="password"]')) input.value = ""; });
+$("details-close").addEventListener("click", () => $("details").close());
+$("details").addEventListener("close", () => $("details-body").replaceChildren());
+// Coming back to the page shows what changed meanwhile.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && ownUserId) void refresh().catch(() => {}); });
 
+channelKind();
 api("/api/public-branding").then(applyBranding).catch(() => {});
 api("/api/me").then((result) => signedIn(result.userId)).catch(() => {});

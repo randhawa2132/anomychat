@@ -3,13 +3,15 @@
 import type { MatrixClient, MatrixEvent, Room } from "matrix-js-sdk";
 import { key, localName, storageKey } from "./events.ts";
 import { requireKnownIdentities } from "./identity.ts";
+import type { Ref } from "./refs.ts";
 
 export const roomMetaType = key("room_meta");
 const roomMetaName = "room_meta";
 const maxEntries = 1000;
 const maxClockSkewMs = 60 * 60 * 1000;
 
-type Named = { value: string; ts: number };
+/** `ref` is the message it came from. */
+type Named = { value: string; ts: number; ref?: Ref };
 type RoomMeta = { name?: Named; topic?: Named };
 type Cache = { rooms: Record<string, RoomMeta>; people: Record<string, Named> };
 
@@ -81,21 +83,38 @@ export function absorbPrivateMeta(event: MatrixEvent, room: Room | null | undefi
   if (!roomId || !sender || room?.roomId !== roomId || ts > Date.now() + maxClockSkewMs) return false;
   const content = event.getOriginalContent() as { name?: unknown; topic?: unknown; members?: Record<string, unknown> };
   let changed = false;
+  let located = false;
+  const eventId = event.getId() ?? "";
+  const ref: Ref | undefined = eventId.startsWith("$") ? [roomId, eventId] : undefined;
+  // Entries saved by older versions, or before sending, do not know their message yet.
+  const locate = (entry: Named | undefined, value: string | undefined) => { if (ref && entry && !entry.ref && entry.value === value) { entry.ref = ref; located = true; } };
   for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
     const value = text(content[field], max);
-    if (!value || (cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts || !room.currentState.maySendStateEvent(stateType, sender)) continue;
-    cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts } };
+    if (!value || !room.currentState.maySendStateEvent(stateType, sender)) continue;
+    locate(cache.rooms[roomId]?.[field], value);
+    if ((cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts) continue;
+    cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts, ref } };
     changed = true;
   }
   // People can only name themselves.
   const members = content.members;
   const ownName = members && typeof members === "object" && Object.hasOwn(members, sender) ? text(members[sender], 80) : undefined;
+  locate(cache.people[sender], ownName);
   if (ownName && (cache.people[sender]?.ts ?? -1) < ts) {
-    cache.people[sender] = { value: ownName, ts };
+    cache.people[sender] = { value: ownName, ts, ref };
     changed = true;
   }
-  if (changed) save();
+  if (changed || located) save();
   return changed;
+}
+
+export function metaRefs(): Ref[] {
+  return [...Object.values(cache.rooms).flatMap((room) => [room.name, room.topic]), ...Object.values(cache.people)].flatMap((entry) => entry?.ref ? [entry.ref] : []);
+}
+
+export function ownNameSaved(): "none" | "unsent" | "sent" {
+  const entry = owner ? cache.people[owner] : undefined;
+  return !entry ? "none" : entry.ref ? "sent" : "unsent";
 }
 
 export function privateRoomName(roomId: string): string | undefined {
@@ -142,7 +161,24 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   const ownName = privatePersonName(ownId);
   if (!name && !topic && !ownName) return;
   await requireKnownIdentities(client, room);
-  await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  // This device does not have to read its own message back to show the name.
+  if (update.name) keepRoomName(room.roomId, update.name);
+  const kept = cache.rooms[room.roomId]?.name;
+  if (kept && !kept.ref && kept.value === name) { kept.ref = [room.roomId, event_id]; save(); }
+}
+
+/** Shows a room name here at once, before it is sent. */
+export function keepRoomName(roomId: string, name: string): void {
+  const value = text(name, 120);
+  if (!value || cache.rooms[roomId]?.name?.value === value) return;
+  cache.rooms[roomId] = { ...cache.rooms[roomId], name: { value, ts: Date.now() } };
+  save();
+}
+
+/** Rooms whose name could not be sent yet. */
+export function unsentRoomNames(): string[] {
+  return Object.keys(cache.rooms).filter((id) => cache.rooms[id].name && !cache.rooms[id].name!.ref);
 }
 
 /** Announces this account's display name, encrypted, in every joined encrypted room. */
@@ -190,7 +226,9 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
       // One blocked room must not hold up the others.
       try { await migrateRoom(client, room, ownId); } catch { failed = true; }
     }
-    const plainOwn = text((await client.getProfileInfo(ownId)).displayname, 80);
+    // "Not found" means there is no public name left to move.
+    const profile = await client.getProfileInfo(ownId).catch((error) => { if (error?.errcode === "M_NOT_FOUND") return { displayname: "" }; throw error; });
+    const plainOwn = text(profile.displayname, 80);
     if (plainOwn && plainOwn !== ownId && plainOwn.replace(/^@/, "") !== ownId.slice(1).split(":")[0]) {
       // The public name goes only once a room has the encrypted one.
       if (await sendOwnName(client, privatePersonName(ownId) || plainOwn)) await client.setDisplayName("");

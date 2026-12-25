@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { isIPv6 } from "node:net";
 import { promisify } from "node:util";
+import { memberId } from "./member-id.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(directory, "..", "..");
@@ -207,6 +208,16 @@ function sameOrigin(request, path) {
   const origin = request.headers.origin;
   const expected = request.headers.host === publicHost ? `https://${publicHost}` : `http://${request.headers.host}`;
   if (origin !== expected) throw new RequestError(403, "Request origin is not allowed.");
+}
+
+/** A member account on this server that the administrator may change. */
+async function memberAccount(session, userId) {
+  const serverName = session.userId.split(":").slice(1).join(":");
+  if (typeof userId !== "string" || !userId.startsWith("@") || !userId.endsWith(`:${serverName}`)) throw new RequestError(400, "Choose a local account.");
+  if (userId === session.userId) throw new RequestError(403, "You cannot do this to your own account.");
+  const account = await matrix(`/_synapse/admin/v2/users/${encodeURIComponent(userId)}`, session.token);
+  if (account.admin) throw new RequestError(403, "Administrator accounts cannot be changed here.");
+  return account;
 }
 
 async function serviceHealth() {
@@ -438,6 +449,7 @@ const server = createServer(async (request, response) => {
       } else {
         for (const user of users) user.suspended = user.suspended ?? false;
       }
+      for (const user of users) user.memberId = memberId(user.name);
       return reply(response, 200, { users, total, truncated: Boolean(nextToken) });
     }
     if (request.method === "GET" && path === "/api/rooms") {
@@ -452,6 +464,14 @@ const server = createServer(async (request, response) => {
         total = data.total_rooms || rooms.length;
         nextBatch = data.next_batch;
       } while (nextBatch && rooms.length < 1000);
+      // Most room names are encrypted, so members are what tells rooms apart.
+      const unnamed = rooms.filter((room) => !room.name).slice(0, 200);
+      for (let offset = 0; offset < unnamed.length; offset += 8) {
+        await Promise.all(unnamed.slice(offset, offset + 8).map(async (room) => {
+          const { members = [] } = await matrix(`/_synapse/admin/v1/rooms/${encodeURIComponent(room.room_id)}/members`, session.token).catch(() => ({}));
+          room.people = members.slice(0, 5);
+        }));
+      }
       return reply(response, 200, { rooms, total, truncated: Boolean(nextBatch) });
     }
     if (request.method === "GET" && path === "/api/user-details") {
@@ -464,7 +484,7 @@ const server = createServer(async (request, response) => {
         matrix(`/_synapse/admin/v1/users/${encoded}/joined_rooms`, session.token),
         matrix(`/_synapse/admin/v2/users/${encoded}/devices`, session.token),
       ]);
-      return reply(response, 200, { name: userId, displayname: account.displayname, admin: account.admin,
+      return reply(response, 200, { name: userId, memberId: memberId(userId), displayname: account.displayname, admin: account.admin,
         deactivated: account.deactivated, suspended: account.suspended, joinedRooms: joined.joined_rooms || [],
         devices: (devices.devices || []).map((device) => ({ device_id: device.device_id, display_name: device.display_name, last_seen_ts: device.last_seen_ts })) });
     }
@@ -487,6 +507,9 @@ const server = createServer(async (request, response) => {
       }
       const announcement = body.kind === "announcements";
       const invite = [...new Set(body.invite)];
+      // From room version 12 the creator always has full rights and must not be listed.
+      const { capabilities } = await matrix("/_matrix/client/v3/capabilities", session.token);
+      const creator = Number(capabilities?.["m.room_versions"]?.default) >= 12 ? {} : { [session.userId]: 100 };
       const created = await matrix("/_matrix/client/v3/createRoom", session.token, "POST", {
         name: body.name.trim(), visibility: "private", preset: "private_chat", invite,
         topic: announcement ? "Company announcements · administrators post" : `Province channel · ${body.province}`,
@@ -494,11 +517,11 @@ const server = createServer(async (request, response) => {
         // channel is handed to its members so the administrator can leave it, because
         // every joined member receives the room's encryption keys.
         power_level_content_override: announcement
-          ? { users: { [session.userId]: 100 }, users_default: 0,
+          ? { users: creator, users_default: 0,
             events_default: 50, state_default: 50, invite: 50, kick: 50, ban: 50, redact: 50,
             events: { "m.room.encrypted": 50, "m.room.message": 50 } }
           // The first invitee runs the channel, because this account leaves it.
-          : { users: { [session.userId]: 100, [invite[0]]: 100 },
+          : { users: { ...creator, [invite[0]]: 100 },
             users_default: 0, events_default: 0, state_default: 50, invite: 50, kick: 50, ban: 50, redact: 50,
             // Members can join the room's call; only moderators can end it.
             events: { "m.room.name": 50, "m.room.power_levels": 100, "m.room.history_visibility": 100, "m.room.canonical_alias": 50,
@@ -564,8 +587,8 @@ const server = createServer(async (request, response) => {
       const userId = `@${body.username}:${serverName}`;
       const userPath = `/_synapse/admin/v2/users/${encodeURIComponent(userId)}`;
       try {
-        await matrix(userPath, session.token);
-        throw new RequestError(409, "This account already exists.");
+        const existing = await matrix(userPath, session.token);
+        throw new RequestError(409, existing.deactivated ? "This username belonged to a deleted account and cannot be used again." : "This username is already taken.");
       } catch (error) {
         if (!(error instanceof RequestError) || error.status !== 404) throw error;
       }
@@ -573,16 +596,46 @@ const server = createServer(async (request, response) => {
       await audit(session.userId, "create-account", userId);
       return reply(response, 201, { userId });
     }
+    if (request.method === "POST" && path === "/api/delete-user") {
+      const body = await requestBody(request);
+      const account = await memberAccount(session, body.userId);
+      if (account.deactivated) throw new RequestError(409, "This account is already deleted.");
+      const encoded = encodeURIComponent(body.userId);
+      // Files first: afterwards a retry would be refused because the account is gone.
+      if (body.files === true) {
+        let left = true;
+        for (let round = 0; round < 100 && left; round++) {
+          const { deleted_media: deleted = [] } = await matrix(`/_synapse/admin/v1/users/${encoded}/media?limit=100`, session.token, "DELETE");
+          left = deleted.length >= 100;
+        }
+        if (left) throw new RequestError(409, "This person has very many files. The first part is deleted, and the account still exists. Press Delete again to continue.");
+      }
+      await matrix(`/_synapse/admin/v1/deactivate/${encoded}`, session.token, "POST", { erase: true });
+      for (const item of passwordRequests) if (item.userId === body.userId && item.state === "pending") item.state = "dismissed";
+      await savePasswordRequests();
+      await audit(session.userId, body.files === true ? "delete-account-and-files" : "delete-account", body.userId);
+      return reply(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && path === "/api/delete-room") {
+      const body = await requestBody(request);
+      if (typeof body.roomId !== "string" || !body.roomId.startsWith("!") || body.roomId.length > 512) throw new RequestError(400, "Choose a room.");
+      const roomPath = `/_synapse/admin/v1/rooms/${encodeURIComponent(body.roomId)}`;
+      const room = await matrix(roomPath, session.token);
+      const { delete_id: id } = await matrix(roomPath.replace("/v1/", "/v2/"), session.token, "DELETE", { block: true, purge: true });
+      await audit(session.userId, "delete-room", `${body.roomId} / ${room.name || "unnamed"}`);
+      let status = "active";
+      for (let round = 0; round < 40 && !["complete", "failed"].includes(status); round++) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        // The deletion goes on even if asking about it fails.
+        ({ status } = await matrix(`/_synapse/admin/v2/rooms/delete_status/${encodeURIComponent(id)}`, session.token).catch(() => ({ status })));
+      }
+      if (status === "failed") throw new RequestError(502, "The server could not finish deleting this room. Try again.");
+      return reply(response, 200, { ok: true, finished: status === "complete" });
+    }
     if (request.method === "POST" && path === "/api/suspend") {
       const body = await requestBody(request);
-      const serverName = session.userId.split(":").slice(1).join(":");
-      if (typeof body.userId !== "string" || !body.userId.startsWith("@") ||
-          !body.userId.endsWith(`:${serverName}`) || typeof body.suspend !== "boolean") {
-        throw new RequestError(400, "Choose a local account and suspension state.");
-      }
-      if (body.userId === session.userId) throw new RequestError(403, "You cannot suspend your own account.");
-      const account = await matrix(`/_synapse/admin/v2/users/${encodeURIComponent(body.userId)}`, session.token);
-      if (account.admin) throw new RequestError(403, "Administrator accounts cannot be suspended here.");
+      if (typeof body.suspend !== "boolean") throw new RequestError(400, "Choose a suspension state.");
+      await memberAccount(session, body.userId);
       await matrix(`/_synapse/admin/v1/suspend/${encodeURIComponent(body.userId)}`, session.token, "PUT", { suspend: body.suspend });
       await audit(session.userId, body.suspend ? "suspend-account" : "unsuspend-account", body.userId);
       return reply(response, 200, { ok: true });

@@ -104,7 +104,7 @@ You can read [the installer](../install.sh) before running it. Prefer to do ever
 Nobody can sign up by themselves. You create each account.
 
 1. Open `https://admin.` followed by your address, for example `https://admin.chat.example.com`, and sign in with the administrator account.
-2. Create an account for each person, **and one for yourself**. Keep the administrator account for managing only.
+2. Open **People**, press **Add person** and create an account for each person, **and one for yourself**. Keep the administrator account for managing only.
 3. Give each person their password face to face or by phone.
 4. Ask everyone to do two things at first sign-in: **change the password** and **save the recovery key**.
 
@@ -112,10 +112,25 @@ Nobody can sign up by themselves. You create each account.
 
 To start chatting, press **+** next to Rooms, give the room a name, and type a username. The other person accepts the invitation under **Alerts**.
 
+You can also share an **invite link**: open the room's menu, choose **Invite** and press **Create link**. Whoever opens it asks to join, and you approve them under **Alerts**. They need an account on your server first.
+
+### Good to know about names
+
+- **Two people cannot have the same username.** The server refuses a name that is taken.
+- **Two people can show the same display name**, for example two people called Sam. Each account therefore has its own **ID**, such as `7K3M-Q9XD`. It never changes. People see theirs in **Settings**, everyone's are in **Room details**, and you can search by ID in the admin panel.
+
+### Removing a person or a room
+
+In the admin panel, open **People** or **Rooms**, press the name, then **Delete**. This cannot be undone.
+
+- **A deleted person** is signed out everywhere and leaves every room. Messages they already sent stay with the people who got them. Their username can never be used again.
+- **A deleted room** disappears for everyone, and its messages are erased from the server. Copies in older backups stay until those backups are deleted.
+- Not sure? **Suspend** the person instead. You can undo that.
+
 ## 6. Phones and alerts
 
 - **Android:** install the app from the [Releases page](https://github.com/randhawa2132/anomychat/releases). Android asks permission to install it, because it does not come from the Play Store. Open it and type your address, username and password.
-- **iPhone:** open your address in Safari, tap **Share**, then **Add to Home Screen**. Open it from the new icon.
+- **iPhone:** open your address in Safari, tap **Share**, then **Add to Home Screen**. Open it from the new icon. More in [iPhone](IPHONE.md).
 - **Computer:** open your address in Chrome, Edge, Firefox or Safari.
 
 Turn on alerts in **Settings → Notifications**.

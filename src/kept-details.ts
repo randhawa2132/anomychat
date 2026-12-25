@@ -1,0 +1,117 @@
+// Names and pictures are ordinary encrypted messages, so in a busy chat they soon fall out of the part that is loaded.
+// This remembers where they are. The server gets only room and message IDs, never what is in them.
+import { ConnectionError, MatrixEvent, type MatrixClient } from "matrix-js-sdk";
+import { key } from "./events.ts";
+import { absorbPrivateMeta, metaRefs, ownNameSaved, sendRoomMeta, unsentRoomNames } from "./private-meta.ts";
+import { cleanRefs, sameRefs, type Ref } from "./refs.ts";
+
+const accountData = key("kept_details");
+const pictures = new Map<string, MatrixEvent>();
+let readable: ((event: MatrixEvent) => string | null) | null = null;
+let unread: Ref[] = [];
+let stored: Ref[] | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let run = 0;
+
+export function forgetKept(): void {
+  run++;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  pictures.clear();
+  unread = [];
+  stored = null;
+}
+
+export function keptPicture(slot: string): MatrixEvent | undefined {
+  const event = pictures.get(slot);
+  return event?.isRedacted() ? undefined : event;
+}
+
+/** Keeps the newest picture for a person or room. */
+export function keepPicture(client: MatrixClient, slot: string, event: MatrixEvent): void {
+  const old = pictures.get(slot);
+  if (!event.getId()?.startsWith("$") || old && (old.getId() === event.getId() || !old.isRedacted() && old.getTs() > event.getTs())) return;
+  pictures.set(slot, event);
+  saveKeptSoon(client);
+}
+
+export function dropPicture(eventId: string): void {
+  for (const [slot, event] of pictures) if (event.getId() === eventId) pictures.delete(slot);
+  unread = unread.filter(([, id]) => id !== eventId);
+}
+
+export function saveKeptSoon(client: MatrixClient): void {
+  // Not before the list from the server is read, or it would be replaced by a shorter one.
+  if (!stored || saveTimer) return;
+  const mine = run;
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined;
+    const refs = cleanRefs([...metaRefs(), ...[...pictures.values()].map((event): Ref => [event.getRoomId()!, event.getId()!]), ...unread]);
+    if (mine !== run || !stored || sameRefs(refs, stored)) return;
+    const before = stored;
+    stored = refs;
+    void client.setAccountData(accountData as never, { refs } as never).catch(() => {
+      if (mine !== run) return;
+      stored = before;
+      setTimeout(() => { if (mine === run) saveKeptSoon(client); }, 60_000);
+    });
+  }, 3000);
+}
+
+/** Loads what the newest messages no longer show. `slotOf` names a picture's place, or returns null for anything else. */
+export async function loadKept(client: MatrixClient, slotOf: (event: MatrixEvent) => string | null, older: Ref[], changed: () => void): Promise<void> {
+  readable = slotOf;
+  const mine = ++run;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  for (let wait = 5000; mine === run && client.clientRunning; wait = Math.min(wait * 2, 5 * 60_000)) {
+    if (await loadOnce(client, mine, older, changed)) return;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+}
+
+async function loadOnce(client: MatrixClient, mine: number, older: Ref[], changed: () => void): Promise<boolean> {
+  let offline = false;
+  let found = false;
+  const list = client.getAccountData(accountData as never)?.getContent<{ refs?: unknown }>().refs;
+  const refs = cleanRefs([...(Array.isArray(list) ? list : []), ...older]);
+  const known = new Set([...metaRefs().map(([, id]) => id), ...[...pictures.values()].map((event) => event.getId())]);
+  const missing: Ref[] = [];
+  const waiting = refs.filter(([, id]) => !known.has(id));
+  const next = async (): Promise<void> => {
+    for (let ref = waiting.shift(); ref && mine === run && !offline; ref = waiting.shift()) {
+      const [roomId, eventId] = ref;
+      const room = client.getRoom(roomId);
+      if (room?.getMyMembership() !== "join") continue;
+      try {
+        const event = room.findEventById(eventId) ?? new MatrixEvent({ ...await client.fetchRoomEvent(roomId, eventId), room_id: roomId, event_id: eventId });
+        await client.decryptEventIfNeeded(event);
+        if (mine !== run) return;
+        if (event.isRedacted()) continue;
+        // Readable once the recovery key is entered.
+        if (!event.isEncrypted() || event.isDecryptionFailure()) { missing.push(ref); continue; }
+        const slot = readable!(event);
+        if (slot) { const old = pictures.get(slot); if (!old || old.getTs() < event.getTs()) { pictures.set(slot, event); found = true; } }
+        else if (absorbPrivateMeta(event, room)) found = true;
+      } catch (error) {
+        if (error instanceof ConnectionError) offline = true;
+        else if ((error as { httpStatus?: number }).httpStatus !== 404) missing.push(ref);
+      }
+    }
+  };
+  await Promise.all([next(), next(), next(), next()]);
+  if (mine !== run) return true;
+  if (found) changed();
+  if (offline) return false;
+  unread = missing;
+  stored = cleanRefs(list);
+  const room = client.getRooms().find((item) => item.getMyMembership() === "join" && item.hasEncryptionStateEvent() && item.maySendMessage());
+  // A name saved while nothing could be sent goes out now.
+  if (room && ownNameSaved() === "unsent") await sendRoomMeta(client, room).catch((error) => { offline = error instanceof ConnectionError; });
+  for (const id of unsentRoomNames()) {
+    const named = client.getRoom(id);
+    if (named?.getMyMembership() === "join" && named.hasEncryptionStateEvent()) await sendRoomMeta(client, named).catch((error) => { offline ||= error instanceof ConnectionError; });
+  }
+  saveKeptSoon(client);
+  return !offline;
+}

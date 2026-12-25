@@ -1,6 +1,6 @@
 # Who AnomyChat is for
 
-AnomyChat is intended for a small, trusted circle or organization that wants to operate its own Matrix server and keep message content encrypted on client devices. An administrator must be comfortable maintaining Ubuntu, Docker, DNS, HTTPS, accounts, and backups. It is not a turnkey replacement for an audited enterprise messaging platform.
+AnomyChat is for families, teams and communities that want their own private messenger on their own computer. One person looks after the server. The [setup guide](GETTING_STARTED.md) walks through it step by step, and [Operations](OPERATIONS.md) covers updates and backups.
 
 ## Server
 
@@ -19,7 +19,7 @@ The current Compose stack is a single-server installation. It has no high availa
 
 - Current Chrome, Edge, Firefox, or Safari for the web app. For browser background push, use a supported browser and allow notifications. On iPhone, install the website to the Home Screen.
 - Android 7.0 or newer for the generic APK (`minSdkVersion 24`). The APK needs access to an HTTPS Matrix server. Native background alerts require the Firebase setup in [Android setup](ANDROID.md).
-- iOS source is present but requires macOS and Xcode to build; it has not been validated as a distributable iOS release.
+- There is no Apple app, and none is planned. On a Mac, iPhone or iPad, use the website.
 - Users must preserve their Matrix recovery keys and should verify devices before relying on encrypted history across devices.
 - Encrypted attachments are limited to 100 MB per file. Storage and network use scale with uploaded media; the server allows 110 MB to account for upload overhead.
 

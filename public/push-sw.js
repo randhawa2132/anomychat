@@ -54,3 +54,26 @@ self.addEventListener("notificationclick", (event) => {
     if (!decline) return clients.openWindow(roomId ? `/?room=${encodeURIComponent(roomId)}${answer ? "&answer=1" : ""}` : "/");
   })());
 });
+
+// The website's own files, so it still opens without a connection. Chats and accounts never go in here.
+// The page itself is only saved by the app, once every file it needs is here (see keepSiteOffline).
+const shell = "anomychat-shell";
+const isShell = (path) => path === "/" || /^\/(assets|icons)\/[\w.-]+$/.test(path) || /^\/[\w-]+\.(json|png|webmanifest)$/.test(path);
+async function newestFirst(request, path) {
+  const cache = await caches.open(shell);
+  try {
+    const response = await fetch(request);
+    if (path !== "/" && response.ok && !response.redirected) await cache.put(path, response.clone());
+    return response;
+  } catch (error) {
+    const saved = await cache.match(path);
+    if (saved) return saved;
+    throw error;
+  }
+}
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(clients.claim()));
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method === "GET" && url.origin === self.location.origin && isShell(url.pathname)) event.respondWith(newestFirst(event.request, url.pathname));
+});

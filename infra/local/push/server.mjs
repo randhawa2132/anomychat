@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import webpush from "web-push";
-import { cleanSubscription, createLimiter, trimSubscriptions, validEventId, ringableInvites } from "./subscriptions.mjs";
+import { cleanPreferences, cleanSubscription, createLimiter, trimSubscriptions, validEventId, ringableInvites } from "./subscriptions.mjs";
 import { createFcm } from "./fcm.mjs";
 
 const dataDir = process.env.PUSH_DATA_DIR || "/data";
@@ -40,14 +40,34 @@ const vapid = await loadVapidKeys();
 webpush.setVapidDetails(process.env.VAPID_SUBJECT || "mailto:push@example.com", vapid.publicKey, vapid.privateKey);
 const sendFcm = await createFcm(process.env.FCM_SERVICE_ACCOUNT_PATH || `${dataDir}/fcm-service-account.json`);
 const subscriptions = await readJson(statePath, {});
+const preferencesPath = `${dataDir}/preferences.json`;
+const preferences = new Map(Object.entries(await readJson(preferencesPath, {})));
 let saving = Promise.resolve();
-function save() {
+function write(path, value) {
   saving = saving.catch(() => {}).then(async () => {
-    const tmp = `${statePath}.${randomBytes(6).toString("hex")}.tmp`;
-    await writeFile(tmp, JSON.stringify(subscriptions), { mode: 0o600 });
-    await rename(tmp, statePath);
+    const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+    await writeFile(tmp, JSON.stringify(value()), { mode: 0o600 });
+    await rename(tmp, path);
   });
   return saving;
+}
+const save = () => write(statePath, () => subscriptions);
+const blocks = (owner, person) => preferences.get(owner)?.blocked.includes(person) === true;
+const mutedNow = (owner, roomId) => (preferences.get(owner)?.muted[roomId] || 0) > Date.now();
+// One at a time for each account, so an older read never replaces a newer one.
+const refreshing = new Map();
+function inOrder(owner, run) {
+  const next = (refreshing.get(owner) || Promise.resolve()).catch(() => {}).then(run);
+  refreshing.set(owner, next);
+  const done = () => { if (refreshing.get(owner) === next) refreshing.delete(owner); };
+  next.then(done, done);
+  return next;
+}
+async function accountData(request, owner, type) {
+  const result = await fetch(`${synapseUrl}/_matrix/client/v3/user/${encodeURIComponent(owner)}/account_data/${type}`, { headers: { Authorization: request.headers.authorization }, signal: AbortSignal.timeout(5000) });
+  if (result.status === 404) return {};
+  if (!result.ok) throw new Error("Could not read account settings");
+  return result.json();
 }
 function json(response, status, value) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -67,7 +87,9 @@ async function session(request) {
   const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   if (!token) return null;
   const result = await fetch(`${synapseUrl}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
-  if (!result.ok) return null;
+  if ([401, 403].includes(result.status)) return null;
+  // A busy server is not a rejected sign-in; the app tries again.
+  if (!result.ok) throw new Error("Could not check the sign-in");
   const { user_id: user, device_id: device } = await result.json();
   return user ? { user, device } : null;
 }
@@ -97,6 +119,7 @@ const appIds = ["org.anomychat.web", "com.sales_messenger.web"];
 const recentEvents = new Map();
 const maxRecentEvents = 20000;
 const registrations = createLimiter(30, 10 * 60 * 1000);
+const preferenceChanges = createLimiter(60, 10 * 60 * 1000);
 const alerts = createLimiter(60, 60 * 1000);
 // However many callers there are, one person gets only a few rings from invitations.
 const invitedRings = createLimiter(4, 60 * 1000);
@@ -206,6 +229,18 @@ const server = createServer(async (request, response) => {
         return json(response, 200, { ok: true });
       }
     }
+    // Only says that something changed: the settings themselves come from Synapse, for the signed-in account.
+    if (request.method === "POST" && path === "/_push/v1/preferences") {
+      const owner = await userId(request);
+      if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
+      if (!preferenceChanges(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
+      await inOrder(owner, async () => {
+        const next = cleanPreferences(await accountData(request, owner, "m.ignored_user_list"), await accountData(request, owner, "org.anomychat.mutes"));
+        if (next.blocked.length || Object.keys(next.muted).length) preferences.set(owner, next); else preferences.delete(owner);
+      });
+      await write(preferencesPath, () => Object.fromEntries(preferences));
+      return json(response, 200, { ok: true });
+    }
     if (request.method === "POST" && path === "/_push/v1/test") {
       const owner = await userId(request);
       if (!owner) return json(response, 401, { error: "Sign in to test push alerts" });
@@ -250,7 +285,7 @@ const server = createServer(async (request, response) => {
         // The caller gives up, or someone who was called answers or declines.
         if (!ring || (state === "missed") !== (ring.caller === caller) || (state === "missed" && ringId && ring.id && ringId !== ring.id)) return json(response, 200, { sent: 0 });
         if (state === "missed") { members.push(...ring.invited); ring.over = true; activeRings.delete(roomId); }
-        const targets = Object.values(subscriptions).filter((item) => !covered(item) && (state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller));
+        const targets = Object.values(subscriptions).filter((item) => !covered(item) && !blocks(item.owner, caller) && (state === "missed" ? item.owner !== caller && members.includes(item.owner) : item.owner === caller));
         for (const item of targets) quietUntil.set(`${item.owner} ${roomId}`, now + 8000);
         const results = await Promise.allSettled(targets.map((item) => send(item, state, roomId, false, state === "missed" ? caller : undefined)));
         return json(response, 200, { sent: results.filter((result) => result.status === "fulfilled").length });
@@ -261,7 +296,7 @@ const server = createServer(async (request, response) => {
       recentRings.set(ringKey, now);
       const ring = { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "", over: false };
       activeRings.set(roomId, ring);
-      const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item));
+      const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item) && !blocks(item.owner, caller));
       const results = await Promise.allSettled(targets.map(async (item) => {
         await send(item, "call", roomId, video === true, caller);
         // The call may have ended while this was being sent.
@@ -286,6 +321,7 @@ const server = createServer(async (request, response) => {
         if (!notification.event_id || covered(item)) continue;
         // Room IDs are opaque; content never reaches the gateway.
         const roomId = validRoomId(notification.room_id) ? notification.room_id : undefined;
+        if (roomId && mutedNow(item.owner, roomId)) continue;
         const duplicateKey = `${device.pushkey}:${notification.event_id}`;
         if (recentEvents.has(duplicateKey)) continue;
         if (roomId && Date.now() < (quietUntil.get(`${item.owner} ${roomId}`) || 0)) continue;
