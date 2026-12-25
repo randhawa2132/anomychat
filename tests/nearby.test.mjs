@@ -84,6 +84,28 @@ test("a second phone of the same account takes over without a fight", async () =
   assert.equal(store.has(`anomychat-nearby-keys-v1:${bob}`), false);
 });
 
+test("a nearby message disappears on time, and is not sent later", () => {
+  log.loadNearbyLog("@timer:example.com");
+  const at = Date.now();
+  log.addNearby({ id: "12".repeat(16), roomId, sender: "@timer:example.com", at, text: "gone soon", ttl: 60_000 }, "cGFja2V0");
+  assert.equal(log.nearbyWaiting("@timer:example.com", at + 59_000).length, 1);
+  assert.equal(log.sweepNearby(at + 59_000), false);
+  assert.equal(log.nearbyIn(roomId, at + 61_000).length, 0);
+  assert.equal(log.nearbyWaiting("@timer:example.com", at + 61_000).length, 0);
+  assert.equal(log.sweepNearby(at + 61_000), true);
+  assert.doesNotMatch(store.get("anomychat-nearby-log-v1:@timer:example.com"), /gone soon/);
+});
+
+test("the same message arriving by itself replaces the nearby copy", () => {
+  log.loadNearbyLog("@twin:example.com");
+  const at = Date.now();
+  log.addNearby({ id: "34".repeat(16), roomId, sender: ann, at, text: "hi" });
+  assert.equal(log.nearbyTwin(roomId, ann, "hi", at - 20_000), "34".repeat(16));
+  assert.equal(log.nearbyTwin(roomId, ann, "hi", at - 10 * 60_000), undefined);
+  assert.equal(log.nearbyTwin(roomId, bob, "hi", at), undefined);
+  assert.equal(log.nearbyTwin(roomId, ann, "other", at), undefined);
+});
+
 test("a message is shown once, and its chat copy replaces it only when its sender sends it", () => {
   const id = "ab".repeat(16);
   const message = { id, roomId, sender: ann, at: Date.now(), text: "hello" };

@@ -5,7 +5,7 @@ import { fromBase64, packetId, seal, toBase64, type EmergencyMessage } from "./e
 import { flag, key, storageKey } from "./events";
 import { requireKnownIdentities } from "./identity";
 import { absorbNearbyKey, forgetNearbyKeys, keepNearbyRooms, keyAnnounced, keyToAnnounce, loadNearbyKeys, nearbyKeyType, ownRoom, preparedRooms, readableRooms, takeBack } from "./nearby-keys";
-import { addNearby, finishNearby, forgetNearbyLog, loadNearbyLog, nearbyWaiting } from "./nearby-log";
+import { addNearby, finishNearby, forgetNearbyLog, loadNearbyLog, nearbyTwin, nearbyWaiting } from "./nearby-log";
 import { mesh } from "./nearby-mesh";
 
 const Nearby = registerPlugin<{
@@ -136,8 +136,8 @@ async function prepare(client: MatrixClient): Promise<void> {
   } finally { preparing = false; }
 }
 
-/** Sends this account's nearby messages to their chats, once each. `extra` adds what a normal message in that chat carries. */
-async function deliver(client: MatrixClient, userId: string, extra: (roomId: string) => object): Promise<void> {
+/** Sends this account's nearby messages to their chats, once each. */
+async function deliver(client: MatrixClient, userId: string): Promise<void> {
   for (const item of nearbyWaiting(userId)) {
     if (delivering.has(item.id)) continue;
     delivering.add(item.id);
@@ -146,7 +146,7 @@ async function deliver(client: MatrixClient, userId: string, extra: (roomId: str
       if (room?.getMyMembership() === "join") {
         await requireKnownIdentities(client, room);
         // The server keeps one message per transaction id, even when the answer to the first try was lost.
-        await client.sendMessage(item.roomId, { msgtype: "m.text", body: item.text, [key("nearby")]: item.id, ...extra(item.roomId) } as never, `nearby-${item.id}`);
+        await client.sendMessage(item.roomId, { msgtype: "m.text", body: item.text, [key("nearby")]: item.id, [key("nearby_at")]: item.at, ...(item.ttl ? { [key("expires_in_ms")]: item.ttl } : {}) } as never, item.txn || `nearby-${item.id}`);
       }
       finishNearby(item.id, item.roomId, userId);
       session?.changed();
@@ -158,9 +158,9 @@ async function deliver(client: MatrixClient, userId: string, extra: (roomId: str
 }
 
 /** Called on every sync, so only while the server answers. */
-export function nearbyOnline(client: MatrixClient, extra: (roomId: string) => object): void {
+export function nearbyOnline(client: MatrixClient): void {
   if (client !== session?.client) return;
-  void deliver(client, session.userId, extra);
+  void deliver(client, session.userId);
   if (!nearbyOn() || Date.now() - preparedAt < prepareEveryMs) return;
   preparedAt = Date.now();
   void prepare(client);
@@ -173,20 +173,24 @@ export function absorbNearby(event: MatrixEvent): void {
   if (!session || !roomId || !sender || !event.isEncrypted() || event.isDecryptionFailure() || event.isRedacted()) return;
   const content = event.getOriginalContent();
   if (event.getType() === nearbyKeyType) absorbNearbyKey(roomId, sender, event.getTs(), content as { signer?: unknown; key?: unknown });
-  else if (event.getType() === "m.room.message" && typeof flag(content, "nearby") === "string" && finishNearby(flag(content, "nearby") as string, roomId, sender)) session.changed();
+  else if (event.getType() === "m.room.message" && typeof flag(content, "nearby") === "string") { if (finishNearby(flag(content, "nearby") as string, roomId, sender)) session.changed(); }
+  else if (event.getType() === "m.room.message" && sender !== session.userId) {
+    const twin = nearbyTwin(roomId, sender, content.body, event.getTs());
+    if (twin && finishNearby(twin, roomId, sender)) session.changed();
+  }
 }
 
 const reachable = (client: MatrixClient): boolean => navigator.onLine && ["PREPARED", "SYNCING", "CATCHUP"].includes(client.getSyncState() ?? "");
 
-/** True when the text went to nearby phones instead of the server. `failed` means the server was just tried without an answer. */
-export async function sendNearby(client: MatrixClient, roomId: string, text: string, failed = false): Promise<boolean> {
-  if (!nearbyOn() || client !== session?.client || (!failed && reachable(client))) return false;
+/** True when the text went to nearby phones instead of the server. `failed` is the try that got no answer: the same number is used again, so the server keeps one copy. */
+export async function sendNearby(client: MatrixClient, roomId: string, text: string, ttl: number, failed?: string): Promise<boolean> {
+  if (!nearbyOn() || client !== session?.client || (failed === undefined && reachable(client))) return false;
   const own = await ownRoom(roomId);
   if (!own) return false;
   const { userId, changed } = session;
   const at = Date.now();
-  const packet = await seal(own.room, userId, own.signer, text, at);
-  addNearby({ id: packetId(packet), roomId, sender: userId, at, text }, toBase64(packet));
+  const packet = await seal(own.room, userId, own.signer, text, at, ttl);
+  addNearby({ id: packetId(packet), roomId, sender: userId, at, text, ...(ttl ? { ttl } : {}) }, toBase64(packet), failed);
   net.post(packet);
   changed();
   return true;

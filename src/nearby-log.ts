@@ -2,8 +2,8 @@
 import type { EmergencyMessage } from "./emergency.ts";
 import { storageKey } from "./events.ts";
 
-/** Without `text` only the id is remembered, so a repeat is not shown again. `packet` is kept for this account's own messages, to offer them to phones met later. */
-export type NearbyItem = { id: string; roomId: string; sender: string; at: number; text?: string; packet?: string };
+/** Without `text` only the id is remembered, so a repeat is not shown again. `packet` is kept for this account's own messages, to offer them to phones met later. `ttl` is how long the message may stay, and `txn` the try that got no answer. */
+export type NearbyItem = { id: string; roomId: string; sender: string; at: number; text?: string; packet?: string; ttl?: number; txn?: string };
 const maxItems = 500;
 // Packets are refused after a day, so their ids can be forgotten a little later.
 const forgetAfterMs = 25 * 60 * 60_000;
@@ -28,7 +28,10 @@ export function forgetNearbyLog(): void {
   items = [];
 }
 
+const expired = (item: NearbyItem, now: number) => Boolean(item.ttl && item.at + item.ttl <= now);
+
 function save(now = Date.now()): void {
+  for (const item of items) if (expired(item, now)) { delete item.text; delete item.packet; }
   items = items.filter((item) => item.text || item.at > now - forgetAfterMs);
   // Remembered ids go first, then the oldest messages.
   if (items.length > maxItems) items = items.sort((a, b) => Number(Boolean(a.text)) - Number(Boolean(b.text)) || a.at - b.at).slice(items.length - maxItems);
@@ -37,20 +40,32 @@ function save(now = Date.now()): void {
 }
 
 /** False when this device already had the message. */
-export function addNearby(message: EmergencyMessage, packet?: string): boolean {
+export function addNearby(message: EmergencyMessage, packet?: string, txn?: string): boolean {
   if (items.some((item) => item.id === message.id)) return false;
-  items.push({ ...message, ...(packet ? { packet } : {}) });
+  items.push({ ...message, ...(packet ? { packet } : {}), ...(txn ? { txn } : {}) });
   save();
   return true;
 }
 
-export function nearbyIn(roomId: string): NearbyItem[] {
-  return items.filter((item) => item.roomId === roomId && item.text).sort((a, b) => a.at - b.at);
+export function nearbyIn(roomId: string, now = Date.now()): NearbyItem[] {
+  return items.filter((item) => item.roomId === roomId && item.text && !expired(item, now)).sort((a, b) => a.at - b.at);
+}
+
+/** Removes messages whose time is up. Returns true when there were any. */
+export function sweepNearby(now = Date.now()): boolean {
+  if (!items.some((item) => item.text && expired(item, now))) return false;
+  save(now);
+  return true;
+}
+
+/** The same message can also reach the chat by itself, when only the server's answer was lost. */
+export function nearbyTwin(roomId: string, sender: string, text: unknown, ts: number): string | undefined {
+  return items.find((item) => item.roomId === roomId && item.sender === sender && item.text === text && item.at >= ts - 5000 && item.at - ts < 2 * 60_000)?.id;
 }
 
 /** This account's own messages that the chat does not have yet. */
-export function nearbyWaiting(userId: string): NearbyItem[] {
-  return items.filter((item) => item.sender === userId && item.text);
+export function nearbyWaiting(userId: string, now = Date.now()): NearbyItem[] {
+  return items.filter((item) => item.sender === userId && item.text && !expired(item, now));
 }
 
 /** The chat now has the message, so the local copy goes. Only its sender can say so. Returns true when a shown message was removed. */

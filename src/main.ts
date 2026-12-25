@@ -47,6 +47,7 @@ import { forgetOwnDetails, ownDetailsType, shareOwnDetails, shareSoon } from "./
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
 import { absorbNearby, nearbyOnline, sendNearby, startNearby, stopNearby } from "./nearby";
 import { nearbyBubbles, nearbyCard } from "./nearby-ui";
+import { sweepNearby } from "./nearby-log";
 import "./style.css";
 
 // Must run before anything reads stored preferences below.
@@ -367,7 +368,9 @@ function setExpiry(roomId: string, value: string, label: string): void {
 
 function messageExpiry(event: MatrixEvent): number | null {
   const ttl = flag(event.getOriginalContent(), "expires_in_ms");
-  return typeof ttl === "number" && disappearingChoices.includes(ttl as never) && ttl > 0 ? event.getTs() + ttl : null;
+  // A message that first went through nearby phones counts from when it was written.
+  const nearbyAt = flag(event.getOriginalContent(), "nearby_at");
+  return typeof ttl === "number" && disappearingChoices.includes(ttl as never) && ttl > 0 ? Math.min(event.getTs(), typeof nearbyAt === "number" ? nearbyAt : Infinity) + ttl : null;
 }
 function loadViewedOnce(userId: string): void {
   viewedOnceIds = [];
@@ -422,7 +425,7 @@ function sweepExpiredMessages(): void {
   const ownId = currentSession?.userId;
   if (!target || !ownId) return;
   const now = Date.now();
-  let changed = false;
+  let changed = sweepNearby(now);
   for (const room of target.getRooms()) {
     if (room.getMyMembership() !== "join") continue;
     for (const event of room.getLiveTimeline().getEvents()) {
@@ -1099,7 +1102,7 @@ async function connect(session: SavedSession): Promise<void> {
     // Retried on each sync until the alert's room has loaded.
     if (state === "PREPARED" || state === "SYNCING") {
       lastSyncAt = Date.now();
-      nearbyOnline(next, (roomId) => { const ttl = disappearingDuration(roomId); return ttl ? { [customKey("expires_in_ms")]: ttl } : {}; });
+      nearbyOnline(next);
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
@@ -4682,7 +4685,7 @@ function renderApp(): void {
       }
       const noCalls = !groupCallsLeft.length;
       addGroupCallsBefore(Infinity);
-      const nearby = needle ? [] : nearbyBubbles(room.roomId, currentSession.userId, (id) => blocked(id) ? null : inGroup ? senderName(room, id) : "");
+      const nearby = needle ? [] : nearbyBubbles(room.roomId, currentSession.userId, clearedAt, (id) => blocked(id) ? null : inGroup ? senderName(room, id) : "");
       timeline.append(...nearby);
       if (messages.length === 0 && noCalls && !nearby.length) timeline.append(element("p", "empty-timeline", needle ? "No loaded messages match. Load earlier messages to search further back." : clearedAt ? "Chat cleared on this device. New messages will appear here." : "This encrypted room is ready for its first message."));
       content.append(timeline);
@@ -4835,7 +4838,7 @@ function renderApp(): void {
         fitComposer(input);
         const mentioned = mentionedIn(body, people);
         try {
-          if (!editId && await sendNearby(client, room.roomId, body)) return;
+          if (!editId && await sendNearby(client, room.roomId, body, disappearingDuration(room.roomId))) return;
           await requireKnownIdentities(client, room);
           if (editId) {
             const edited = room.findEventById(editId);
@@ -4865,7 +4868,7 @@ function renderApp(): void {
           // A failed edit has no bubble of its own, so it only goes back to the message box.
           if (failed && editId) client?.cancelPendingEvent(failed);
           // The server did not answer, so the message goes through nearby phones when they are on.
-          if (failed && !editId && error instanceof ConnectionError && client && await sendNearby(client, room.roomId, body, true).catch(() => false)) { client.cancelPendingEvent(failed); return; }
+          if (failed && !editId && error instanceof ConnectionError && client && await sendNearby(client, room.roomId, body, disappearingDuration(room.roomId), failed.getTxnId() ?? "").catch(() => false)) { client.cancelPendingEvent(failed); return; }
           const shown = failed && !editId;
           if (!draftTextByRoom.get(room.roomId) && !editingByRoom.has(room.roomId) && !replyToByRoom.has(room.roomId) && !shown) {
             input.value = body;
