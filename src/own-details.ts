@@ -53,7 +53,8 @@ let lastRead: { data: string; text: string | null } | null = null;
 
 export function forgetOwnDetails(): void {
   account++;
-  again = false;
+  // A write of the last account may never finish once its app part has stopped.
+  running = again = false;
   clearTimeout(timer);
   timer = undefined;
   lastRead = null;
@@ -72,7 +73,8 @@ export async function shareOwnDetails(client: MatrixClient, changed: () => void)
     const read = lastRead?.data === data ? lastRead : { data, text: await unseal(backupKey, content) };
     // Another account may have signed in meanwhile.
     if (mine !== account) return;
-    lastRead = read;
+    // Not kept when unreadable: the right key may still come.
+    lastRead = read.text === null ? null : read;
     let saved: Details | null = null;
     try { saved = JSON.parse(read.text ?? "null") as Details | null; } catch { /* Written again below. */ }
     // Both run: `||` would skip the pictures when a name changed.
@@ -84,8 +86,8 @@ export async function shareOwnDetails(client: MatrixClient, changed: () => void)
     if (mine === account) await client.setAccountData(ownDetailsType as never, sealed as never);
   } catch { /* Tried again when something changes or the app next starts. */ }
   finally {
-    running = false;
-    if (again) { again = false; shareSoon(client, changed); }
+    if (mine === account) running = false;
+    if (mine === account && again) { again = false; shareSoon(client, changed); }
   }
 }
 

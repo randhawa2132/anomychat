@@ -74,14 +74,17 @@ function removedPictures(): string[] {
   catch { return []; }
 }
 
+/** Kept over a restart, which may come before the shared copy is written again. */
+function rememberRemoved(eventId: string): void {
+  removed.add(eventId);
+  const saved = removedPictures();
+  if (!removedKey || saved.includes(eventId)) return;
+  try { localStorage.setItem(removedKey, JSON.stringify([...saved, eventId].slice(-200))); } catch { /* Storage is full. */ }
+}
+
 export function dropPicture(eventId: string): void {
   removed.add(eventId);
-  for (const [slot, event] of pictures) {
-    if (event.getId() !== eventId) continue;
-    pictures.delete(slot);
-    // Kept over a restart, which may come before the shared copy is written again.
-    try { if (removedKey) localStorage.setItem(removedKey, JSON.stringify([...removedPictures(), eventId].slice(-200))); } catch { /* Storage is full. */ }
-  }
+  for (const [slot, event] of pictures) if (event.getId() === eventId) { pictures.delete(slot); rememberRemoved(eventId); }
   unread = unread.filter(([, id]) => id !== eventId);
 }
 
@@ -134,7 +137,7 @@ async function loadOnce(client: MatrixClient, mine: number, older: Ref[], change
         const event = room.findEventById(eventId) ?? new MatrixEvent({ ...await client.fetchRoomEvent(roomId, eventId), room_id: roomId, event_id: eventId });
         await client.decryptEventIfNeeded(event);
         if (mine !== run) return;
-        if (event.isRedacted()) { removed.add(eventId); continue; }
+        if (event.isRedacted()) { rememberRemoved(eventId); continue; }
         // Readable once the recovery key is entered.
         if (!event.isEncrypted() || event.isDecryptionFailure()) { missing.push(ref); continue; }
         const slot = readable!(event);
