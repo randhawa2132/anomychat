@@ -2444,8 +2444,10 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       try {
         // Asked first: once answering fails, the caller can no longer be told.
         await visibleSoon();
+        if (call.state !== CallState.Ringing) return;
         const media = callClient?.getMediaHandler();
         media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
+        if (call.state !== CallState.Ringing) return;
       } catch (error) { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneProblem(error)); return; }
       try { await call.answer(true, video); }
       catch (error) {
