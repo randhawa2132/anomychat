@@ -34,7 +34,7 @@ import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
 import { changedIdentities, acceptIdentity, requireKnownIdentities } from "./identity";
-import { recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
+import { keyResetAllowed, recoveryLoss, replaceRecoveryKey, type RecoveryLoss } from "./recovery";
 import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey } from "./events";
 import { linkParts } from "./links";
 import { addPending, dropPending, duePending } from "./expiry";
@@ -1088,7 +1088,7 @@ async function connect(session: SavedSession): Promise<void> {
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
-    if (state === "PREPARED") { if (!readyForAlerts) { void loadDetails(next); void refreshRecoveryState(next); if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadPreferences(next); }
+    if (state === "PREPARED") { if (!readyForAlerts) { void loadDetails(next); void refreshRecoveryState(next); if (savedEvents) void dropDeletedRooms(next, store); showWaitingCalls(next, savedEvents); void checkMembershipLinks(next); void alertPreferencesChanged(next); void checkNewSignIns(next); setTimeout(() => leaveOldGroupCalls(next), 4000); } readyForAlerts = true; void migratePlaintextMeta(next).then(renderFromSync); scheduleTrustRefresh(1500); void updateCallLevels(next); renderApp(); sweepExpiredMessages(); void loadPreferences(next); }
   });
   next.on(RoomEvent.Timeline, (event, room, toStartOfTimeline) => {
     if (toStartOfTimeline && room && loadingHistory.has(room.roomId)) return;
@@ -1146,6 +1146,7 @@ async function connect(session: SavedSession): Promise<void> {
   for (const event of [CryptoEvent.DevicesUpdated, CryptoEvent.UserTrustStatusChanged, CryptoEvent.KeysChanged] as const) {
     next.on(event, () => { if (client === next) scheduleTrustRefresh(); });
   }
+  next.on(CryptoEvent.DevicesUpdated, (users) => { if (readyForAlerts && users.includes(session.userId)) void checkNewSignIns(next); });
   next.on(GroupCallEventHandlerEvent.Ended, renderFromSync);
   const liveCalls = new Set<string>();
   next.on(GroupCallEventHandlerEvent.Incoming, (call) => {
@@ -1882,8 +1883,88 @@ async function showDevices(): Promise<void> {
   } catch (error) { status.textContent = `Could not load devices: ${errorMessage(error)}`; }
 }
 
+function changePasswordForm(): HTMLFormElement {
+  const passwordForm = element("form", "display-name-form");
+  const passwordFields: HTMLInputElement[] = [];
+  for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
+    const fieldLabel = element("label", "field-label", label);
+    const input = element("input") as HTMLInputElement;
+    input.type = "password";
+    input.autocomplete = autocomplete;
+    input.required = true;
+    if (passwordFields.length > 0) input.minLength = 12;
+    fieldLabel.append(input);
+    passwordForm.append(fieldLabel);
+    passwordFields.push(input);
+  }
+  const savePassword = element("button", "primary", "Change password");
+  savePassword.type = "submit";
+  const passwordFeedback = element("p", "setting-feedback", "Changing the password does not replace your Matrix recovery key.");
+  passwordForm.append(savePassword, passwordFeedback);
+  passwordForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const [oldInput, newInput, confirmInput] = passwordFields;
+    if (newInput.value !== confirmInput.value) { passwordFeedback.textContent = "New passwords do not match."; return; }
+    if (newInput.value.length < 12 || newInput.value.length > 256) { passwordFeedback.textContent = "Use a password of 12–256 characters."; return; }
+    savePassword.disabled = true;
+    try {
+      await changeMatrixPassword(currentSession!.baseUrl, currentSession!.accessToken, currentSession!.userId, oldInput.value, newInput.value);
+      passwordFeedback.textContent = "Password changed. Other devices were signed out; use your Matrix recovery key to restore history there.";
+    } catch (error) { passwordFeedback.textContent = `Could not change password: ${errorMessage(error)}`; }
+    finally { for (const input of passwordFields) input.value = ""; savePassword.disabled = false; }
+  });
+  return passwordForm;
+}
+
+function changePasswordNow(): void {
+  const dialog = recoveryDialog("Now change your password");
+  dialog.append(element("p", "", "The device is signed out. Someone may know your password, so choose a new one now."), changePasswordForm());
+}
+
+let signInTimer: ReturnType<typeof setTimeout> | null = null;
+// A stranger who signs in without this app makes no keys, so no event tells us.
+const lookForSignIns = () => { if (client && !document.hidden) void checkNewSignIns(client); };
+setInterval(lookForSignIns, 5 * 60_000);
+document.addEventListener("visibilitychange", lookForSignIns);
+
+/** Tells the owner once about every device that signed in since this one. */
+async function checkNewSignIns(target: MatrixClient): Promise<void> {
+  const session = currentSession;
+  if (!session || client !== target) return;
+  const key = storageKey(`known-devices:${session.userId}`);
+  try {
+    const { devices } = await target.getDevices();
+    if (client !== target) return;
+    const saved = localStorage.getItem(key);
+    const save = (ids: string[]) => localStorage.setItem(key, JSON.stringify(ids));
+    if (!saved) { save(devices.map((device) => device.device_id)); return; }
+    const known = JSON.parse(saved) as string[];
+    const added = devices.find((device) => device.device_id !== session.deviceId && !known.includes(device.device_id));
+    if (!added) return;
+    if (document.querySelector("dialog[open]") || openCalls().length || inGroupCall()) {
+      if (signInTimer) clearTimeout(signInTimer);
+      signInTimer = setTimeout(() => void checkNewSignIns(target), 10_000);
+      return;
+    }
+    const answered = () => { save([...devices.map((device) => device.device_id).filter((id) => known.includes(id)), added.device_id]); dialog.close(); };
+    const dialog = recoveryDialog("New device signed in");
+    const name = added.display_name || "Unnamed device";
+    dialog.append(element("p", "", `${name} signed in to your account${added.last_seen_ts ? ` (last active ${new Date(added.last_seen_ts).toLocaleString()})` : ""}. If you do not recognize it, sign it out.`));
+    const yes = element("button", "primary", "It's mine");
+    yes.type = "button";
+    yes.addEventListener("click", () => { answered(); void checkNewSignIns(target); });
+    const no = element("button", "danger-button", "Sign it out");
+    no.type = "button";
+    // Asked again next time unless the device is really gone.
+    no.addEventListener("click", () => { dialog.close(); signOutDevices([added.device_id], name, () => { changePasswordNow(); void checkNewSignIns(target); }); });
+    const actions = element("div", "device-actions");
+    actions.append(no, yes);
+    dialog.append(actions);
+  } catch { /* Checked again at the next change or start. */ }
+}
+
 /** Signs out other devices after checking the password. */
-function signOutDevices(deviceIds: string[], name: string): void {
+function signOutDevices(deviceIds: string[], name: string, after = () => void showDevices()): void {
   const target = client;
   const userId = currentSession?.userId;
   if (!target || !userId) return;
@@ -1912,7 +1993,7 @@ function signOutDevices(deviceIds: string[], name: string): void {
       dialog.close();
       setStatus(deviceIds.length === 1 ? "Device signed out." : `${deviceIds.length} devices signed out.`);
       scheduleTrustRefresh();
-      void showDevices();
+      after();
     } catch (error) {
       feedback.textContent = (error as { errcode?: string }).errcode === "M_FORBIDDEN" ? "Wrong password. Nothing was changed." : `Could not sign out: ${errorMessage(error)}`;
       submit.disabled = false;
@@ -2670,6 +2751,7 @@ async function setupRecovery(passphrase?: string): Promise<void> {
     showRecoveryKey(generatedKey.encodedPrivateKey, "Recovery is set up for messages backed up from this device onward. Messages from before setup may still be unavailable.", passphrase);
   } catch (error) {
     if (client !== target) return;
+    if ((error as { errcode?: string }).errcode === "COM.ANOMYCHAT.KEY_RESET_NOT_ALLOWED") { void lostRecoveryKey(); return; }
     setStatus(`Recovery setup failed: ${errorMessage(error)}`);
     if (generatedKey?.encodedPrivateKey && await target.secretStorage.getKey().catch(() => null)) {
       showRecoveryKey(generatedKey.encodedPrivateKey, "Setup stopped partway through. Save this key before trying again.", passphrase);
@@ -2704,6 +2786,7 @@ async function lostRecoveryKey(): Promise<void> {
     dialog.append(
       element("p", "", "First check your other phones and browsers. If one is still signed in and unlocked, use this option there instead and you lose nothing."),
       element("p", "", "Starting over makes a new key. Older messages that this device cannot read now are lost for good."),
+      element("p", "", "If this device was never unlocked, your administrator must allow it first. This stops someone who only knows your password."),
     );
     if (loss.identity) dialog.append(element("p", "", "Your contacts will see that your security identity changed and must accept it before they can message you. Your other devices will need the new key."));
     form.append(password);
@@ -2716,6 +2799,20 @@ async function lostRecoveryKey(): Promise<void> {
     event.preventDefault();
     submit.disabled = true;
     feedback.textContent = "Making a new recovery key…";
+    try {
+      const reset = nothingLost ? { allowed: true } : await keyResetAllowed(target);
+      if (!reset.allowed) {
+        feedback.textContent = reset.code
+          ? `We asked your administrator. Tell them this code: ${reset.code}. Once they allow it, press Start over again on this device within 24 hours.`
+          : "Too many people are waiting. Ask your administrator to clear the list, then try again.";
+        submit.disabled = false;
+        return;
+      }
+    } catch (error) {
+      feedback.textContent = errorMessage(error);
+      submit.disabled = false;
+      return;
+    }
     const auth = nothingLost ? undefined : passwordAuth(userId, password.value);
     password.value = "";
     try {
@@ -3860,36 +3957,7 @@ function renderApp(): void {
       : "Create or join an encrypted room before saving a profile picture."), devices, updates, logout);
     const passwordCard = element("section", "settings-card");
     passwordCard.append(withIcon(element("h2", "", "Change password"), "password"), element("p", "", "Your current password is required. Other devices will be signed out. Save your Matrix recovery key first so you can restore encrypted history when signing back in."));
-    const passwordForm = element("form", "display-name-form");
-    const passwordFields: HTMLInputElement[] = [];
-    for (const [label, autocomplete] of [["Current password", "current-password"], ["New password", "new-password"], ["Confirm new password", "new-password"]] as const) {
-      const fieldLabel = element("label", "field-label", label);
-      const input = element("input") as HTMLInputElement;
-      input.type = "password";
-      input.autocomplete = autocomplete;
-      input.required = true;
-      if (passwordFields.length > 0) input.minLength = 12;
-      fieldLabel.append(input);
-      passwordForm.append(fieldLabel);
-      passwordFields.push(input);
-    }
-    const savePassword = element("button", "primary", "Change password");
-    savePassword.type = "submit";
-    const passwordFeedback = element("p", "setting-feedback", "Changing the password does not replace your Matrix recovery key.");
-    passwordForm.append(savePassword, passwordFeedback);
-    passwordForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const [oldInput, newInput, confirmInput] = passwordFields;
-      if (newInput.value !== confirmInput.value) { passwordFeedback.textContent = "New passwords do not match."; return; }
-      if (newInput.value.length < 12 || newInput.value.length > 256) { passwordFeedback.textContent = "Use a password of 12–256 characters."; return; }
-      savePassword.disabled = true;
-      try {
-        await changeMatrixPassword(currentSession!.baseUrl, currentSession!.accessToken, currentSession!.userId, oldInput.value, newInput.value);
-        passwordFeedback.textContent = "Password changed. Other devices were signed out; use your Matrix recovery key to restore history there.";
-      } catch (error) { passwordFeedback.textContent = `Could not change password: ${errorMessage(error)}`; }
-      finally { for (const input of passwordFields) input.value = ""; savePassword.disabled = false; }
-    });
-    passwordCard.append(passwordForm);
+    passwordCard.append(changePasswordForm());
     const appearance = element("section", "settings-card");
     appearance.append(withIcon(element("h2", "", "Appearance"), "palette"), element("p", "", "Choose how the app looks on this device."));
     const themeSelect = element("select", "theme-select");

@@ -16,7 +16,7 @@ You don't give a phone number or an email. There are no adverts, and nobody trac
 
 1. **Pick a password you don't use anywhere else.** If you think someone knows it, change it in Settings. Your other devices are signed out right away.
 2. **Save your recovery key.** Keep it in a password manager or on paper at home. It brings your older chats back when you get a new phone.
-3. **Check your devices.** Settings → Your devices shows where you are signed in. You can sign out any of them from there.
+3. **Check your devices.** Your other devices tell you when a new one signs in, and you can sign it out right there. Settings → Your devices shows where you are signed in. You can sign out any of them from there.
 4. **Compare emoji with people you know.** If you both see the same ones, you know it's really them.
 5. **Ask when something changes.** If the app says someone's security identity changed, they probably made a new recovery key. Check with them before you accept.
 
@@ -29,7 +29,7 @@ No. The server only holds locked messages. To deliver them, it does need to know
 Sign in on another device and sign the lost one out under Your devices. Your recovery key brings back your older chats.
 
 **What if I lose my recovery key?**
-If you are still signed in and unlocked somewhere, make a new key there and you lose nothing. If not, you can start again with a new key, but older messages stay locked.
+If you are still signed in and unlocked somewhere, make a new key there and you lose nothing. If not, ask your administrator to let you start again with a new key. Older messages stay locked.
 
 **What if I forget my password?**
 Ask for help on the sign-in page. Your administrator checks that it's you and gives you a temporary one.
@@ -72,7 +72,7 @@ Yes. AnomyChat uses the Matrix encryption library, which was [checked by indepen
 - **Password help:** the public form gives the same answer for every username, is rate limited, and stores the username, time, status and a request ID.
 - **Administrators** who are members of an encrypted room can read it like any other member. The admin panel leaves the region channels it creates and stays only in announcement rooms.
 - **App updates:** the Android app downloads new versions from your own server, and only when you agree. It checks that each one is newer and signed with the same key, and Android checks the signature again.
-- **Password only:** someone who has just the password cannot open older chats. They can see the room list, and they can start over with a new key, which replaces the saved message backup.
+- **Password only:** someone who has just the password cannot open older chats. They can see the room list. They cannot replace the account's keys or its saved message backup: the server allows that only from a device the account has signed, or once, within 24 hours, from the one device an administrator has allowed. Every sign-in gets a new device ID, so a trusted one cannot be reused.
 - **Server trust:** whoever runs the server also delivers the web app, so its users rely on them to keep it unmodified.
 - **Admin panel:** it has no second sign-in step yet. Opening it only through a VPN is a good extra.
 
