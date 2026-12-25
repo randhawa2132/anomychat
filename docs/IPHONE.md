@@ -1,6 +1,6 @@
 # AnomyChat on iPhone
 
-Looking for the iOS app? So is Apple's $99 a year. There isn't one, there won't be one, and we don't give a fuck. Android gets the love here. You can still use the website on your iPhone, and it takes a minute to set up.
+Looking for the iOS app? There isn't one, there won't be one, and we don't give a fuck. Android gets the love here. You can still use the website on your iPhone, and it takes a minute to set up.
 
 ## Website on the Home Screen
 
