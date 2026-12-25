@@ -1174,6 +1174,15 @@ async function connect(session: SavedSession): Promise<void> {
   void startNativePush(next, session.userId, brandName).catch((error) => setStatus(`Android alerts need attention: ${errorMessage(error)}`));
   void nameThisDevice(next, session.deviceId).catch(() => {});
   void offerUpdate();
+  void offerFullScreenCalls();
+}
+
+/** Without this Android permission a locked phone rings but does not show who is calling. Asked once; Settings keeps the button. */
+async function offerFullScreenCalls(): Promise<void> {
+  const asked = storageKey("full-screen-asked-v1");
+  if (!nativePushAvailable() || localStorage.getItem(asked) || !await fullScreenCallsBlocked().catch(() => false) || document.querySelector("dialog[open]")) return;
+  localStorage.setItem(asked, "yes");
+  if (await confirmAction("Show calls on the lock screen?", "Android needs your permission to show who is calling while the phone is locked. Turn on the switch for AnomyChat on the next screen.", "Continue")) void openFullScreenSettings();
 }
 
 let updateCheckedAt = 0;

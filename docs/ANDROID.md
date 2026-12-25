@@ -36,7 +36,7 @@ If the website is also signed in on an Android phone, only the app alerts you, a
 The app is not in the Play Store, so it asks your own server for new versions when it is opened. To offer one, run this on the server with the APK's version name and version code:
 
 ```sh
-bash infra/server/publish-app.sh AnomyChat.apk 0.1.13 14
+bash infra/server/publish-app.sh AnomyChat.apk 0.1.14 15
 ```
 
 People then see **Update available**, download it in the app, and confirm in Android's own installer. The first time, Android asks them to allow installs from AnomyChat. The app only opens a newer build of itself signed with the same key, and deletes anything else. **Settings → Check for app updates** checks at once.
