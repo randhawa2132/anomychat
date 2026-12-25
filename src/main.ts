@@ -1045,6 +1045,13 @@ async function connect(session: SavedSession): Promise<void> {
       },
     },
   });
+  // The library keeps repeating a microphone error until it forgets the failed request.
+  const media = next.getMediaHandler();
+  const askForMedia = media.getUserMediaStream.bind(media);
+  media.getUserMediaStream = (...wanted) => askForMedia(...wanted).catch((error) => {
+    (media as unknown as { getMediaStreamPromise?: unknown }).getMediaStreamPromise = undefined;
+    throw error;
+  });
   // Private windows may refuse storage; the app then works online only.
   await store.startup().catch(() => {});
   // Keep each device's keys across refreshes without opening another device's store.
@@ -2123,7 +2130,12 @@ function showMessageInfo(room: Room, event: MatrixEvent): void {
   dialog.append(element("p", "muted", "Delivery to an individual device cannot be confirmed by this room. A read receipt appears when a member sends one."));
 }
 
-const microphoneBlocked = "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+function microphoneProblem(error: unknown): string {
+  const reason = String(error);
+  if (/NotFound/.test(reason)) return "No microphone found. Connect one, then call again.";
+  if (/NotReadable|Abort/.test(reason)) return "The microphone could not start. Close other apps that use it, check your device's privacy settings, then call again.";
+  return "Allow the microphone for AnomyChat in your phone or browser settings, then call again.";
+}
 
 /** While hidden, the phone's own alert rings. Once the app shows the call, it takes over. */
 function ringsHere(): boolean {
@@ -2145,6 +2157,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   const timer = element("p", "call-timer");
   let connectedAt: number | null = null;
   let note = "";
+  let mediaError: unknown;
   let noteUntil = 0;
   /** Shows a short message, then returns to the call's state. */
   const say = (text: string) => { note = text; noteUntil = Date.now() + 4000; feedback.textContent = text; };
@@ -2337,7 +2350,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
         // Asked first: once answering fails, the caller can no longer be told.
         const media = callClient?.getMediaHandler();
         media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
-      } catch { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneBlocked); return; }
+      } catch (error) { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneProblem(error)); return; }
       try { await call.answer(true, video); }
       catch (error) {
         feedback.textContent = `Call failed: ${errorMessage(error)}`;
@@ -2414,13 +2427,13 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
     clearInterval(quiet);
     if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
-    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneBlocked : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
+    setStatus(call.hangupReason === CallErrorCode.NoUserMedia ? microphoneProblem(mediaError) : connectedAt !== null ? `Call ended · ${callTime(Date.now() - connectedAt)}` : declined ? `${person} declined or is on another call` : "Call ended");
     finish();
   };
   // Both people called at once: the library continues with the other call.
   call.on(sdk.CallEvent.Replaced, (next) => { finish(); showCall(next, false, video); });
   call.on(sdk.CallEvent.LocalHoldUnhold, callsChanged);
-  call.on(sdk.CallEvent.Error, (error) => say(`Call error: ${error.message}`));
+  call.on(sdk.CallEvent.Error, (error) => { mediaError = error; say(`Call error: ${error.message}`); });
   dialog.addEventListener("cancel", (event) => event.preventDefault());
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
