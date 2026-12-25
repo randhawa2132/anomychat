@@ -2160,7 +2160,7 @@ function roomDetails(roomId: string): void {
       const newName = input.value.trim();
       const newTopic = about.value.trim();
       try {
-        await sendRoomMeta(target, room, { ...(newName !== privateRoomName(roomId) ? { name: newName } : {}), ...(newTopic && newTopic !== topic ? { topic: newTopic } : {}) });
+        await sendRoomMeta(target, room, { ...(newName !== privateRoomName(roomId) ? { name: newName } : {}), ...(newTopic !== (topic ?? "") ? { topic: newTopic } : {}) });
         if (room.currentState.getStateEvents("m.room.name", "")?.getContent()?.name) await target.setRoomName(roomId, "");
         // Rooms named before groups had a mark get it with their next change.
         if (!roomKind(room) && room.currentState.maySendStateEvent(roomKindType, session.userId)) await target.sendStateEvent(roomId, roomKindType as never, { kind: "group" } as never, "").catch(() => {});

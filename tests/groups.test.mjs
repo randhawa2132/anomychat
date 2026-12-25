@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 
 const store = new Map();
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
-const { absorbPrivateMeta, answerNameRequest, askForName, exportMeta, isGroup, keepRoomName, loadPrivateMeta, mergeMeta, metaChange, nameMissing, privatePersonName, privateRoomName, roomMetaType, roomTitle, sendRoomMeta } = await import("../src/private-meta.ts");
-const { knowsMore, seal, unseal } = await import("../src/own-details.ts");
+const { absorbPrivateMeta, answerNameRequest, askForName, exportMeta, isGroup, keepRoomName, loadPrivateMeta, mergeMeta, metaChange, nameMissing, privatePersonName, privateRoomName, privateTopic, roomMetaType, roomTitle, sendRoomMeta } = await import("../src/private-meta.ts");
+const { forgetOwnDetails, knowsMore, seal, shareOwnDetails, unseal } = await import("../src/own-details.ts");
 const { dropPicture, exportPictures, forgetKept, holdsRemoved, importPictures, keepPicture, keptPicture, loadKept } = await import("../src/kept-details.ts");
 const { memberLine } = await import("../src/activity.ts");
 const { MatrixEvent } = await import("matrix-js-sdk");
@@ -110,7 +110,7 @@ test("names from another device are checked, and the newer one wins on both side
 test("a group picture read on one device shows on another, with the same checks as a message", async () => {
   const content = { msgtype: "m.image", body: "Room picture", file: { url: "mxc://example.com/a", key: {}, iv: "x" }, info: { mimetype: "image/png" }, "org.anomychat.picture": { kind: "room", owner: admin } };
   const slotOf = (event) => event.isEncrypted() && event.getType() === "m.room.message" && event.getOriginalContent().msgtype === "m.image" ? event.getRoomId() : null;
-  const client = { clientRunning: false, getAccountData: () => undefined, getRooms: () => [], setAccountData: async () => ({}) };
+  const client = { clientRunning: false, getUserId: () => me, getAccountData: () => undefined, getRooms: () => [], setAccountData: async () => ({}) };
   forgetKept();
   await loadKept(client, slotOf, [], () => {});
   const original = new MatrixEvent({ type: "m.room.message", content, sender: admin, room_id: id, event_id: "$pic", origin_server_ts: 50 });
@@ -134,6 +134,9 @@ test("a group picture read on one device shows on another, with the same checks 
   assert.equal(importPictures(shared), false, "a deleted picture stays deleted");
   assert.equal(keptPicture(id), undefined);
   assert.equal(holdsRemoved(shared), true, "and the shared copy is written again without it");
+  forgetKept();
+  await loadKept(client, slotOf, [], () => {});
+  assert.equal(importPictures(shared), false, "also after a restart");
   forgetKept();
 });
 
@@ -217,4 +220,37 @@ test("membership lines say who did what", () => {
   assert.equal(memberLine("Ann", "Bob", false, "leave", "invite"), "Ann cancelled the invitation for Bob");
   assert.equal(memberLine("Ann", "Bob", false, "leave", "ban"), null);
   assert.equal(memberLine("Bob", "Bob", true, "knock", undefined), null);
+});
+
+test("a removed description stays removed on every device", () => {
+  loadPrivateMeta("@topic:example.com");
+  const room = makeRoom({ kind: "group" });
+  absorbPrivateMeta(metaEvent(admin, 10, { name: "room", topic: "Old" }), room);
+  const before = JSON.parse(JSON.stringify(exportMeta()));
+  absorbPrivateMeta(metaEvent(admin, 20, { name: "room", topic: "" }), room);
+  assert.equal(privateTopic(id), undefined);
+  assert.equal(mergeMeta(before), false);
+  const after = JSON.parse(JSON.stringify(exportMeta()));
+  loadPrivateMeta("@topic2:example.com");
+  mergeMeta(before);
+  assert.equal(privateTopic(id), "Old");
+  mergeMeta(after);
+  assert.equal(privateTopic(id), undefined);
+});
+
+test("details of one account never reach the next one", async () => {
+  loadPrivateMeta("@first:example.com");
+  keepRoomName(id, "First account's group");
+  const saved = await seal(backupKey, JSON.stringify({ meta: exportMeta() }));
+  let answer;
+  let written = 0;
+  const first = { clientRunning: true, getCrypto: () => ({ getSessionBackupPrivateKey: () => new Promise((resolve) => { answer = resolve; }) }), getAccountData: () => ({ getContent: () => saved }), setAccountData: async () => { written++; } };
+  const sharing = shareOwnDetails(first, () => {});
+  answer(backupKey);
+  await Promise.resolve();
+  forgetOwnDetails();
+  loadPrivateMeta("@second:example.com");
+  await sharing;
+  assert.equal(privateRoomName(id), undefined);
+  assert.equal(written, 0);
 });

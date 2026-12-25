@@ -47,10 +47,13 @@ export function knowsMore(mine: Details, saved: Details | null): boolean {
 
 let running = false;
 let again = false;
+let account = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let lastRead: { data: string; text: string | null } | null = null;
 
 export function forgetOwnDetails(): void {
+  account++;
+  again = false;
   clearTimeout(timer);
   timer = undefined;
   lastRead = null;
@@ -60,19 +63,25 @@ export function forgetOwnDetails(): void {
 export async function shareOwnDetails(client: MatrixClient, changed: () => void): Promise<void> {
   if (running) { again = true; return; }
   running = true;
+  const mine = account;
   try {
     const backupKey = await client.getCrypto()?.getSessionBackupPrivateKey();
-    if (!backupKey || !client.clientRunning) return;
+    if (mine !== account || !backupKey || !client.clientRunning) return;
     const content = client.getAccountData(ownDetailsType as never)?.getContent<{ data?: unknown }>();
     const data = typeof content?.data === "string" ? content.data : "";
-    if (lastRead?.data !== data) lastRead = { data, text: await unseal(backupKey, content) };
+    const read = lastRead?.data === data ? lastRead : { data, text: await unseal(backupKey, content) };
+    // Another account may have signed in meanwhile.
+    if (mine !== account) return;
+    lastRead = read;
     let saved: Details | null = null;
-    try { saved = JSON.parse(lastRead.text ?? "null") as Details | null; } catch { /* Written again below. */ }
+    try { saved = JSON.parse(read.text ?? "null") as Details | null; } catch { /* Written again below. */ }
     // Both run: `||` would skip the pictures when a name changed.
     const names = mergeMeta(saved?.meta);
     if (importPictures(saved?.pictures) || names) changed();
-    const mine = { meta: exportMeta(), pictures: exportPictures() };
-    if (knowsMore(mine, saved) || holdsRemoved(saved?.pictures)) await client.setAccountData(ownDetailsType as never, await seal(backupKey, JSON.stringify(mine)) as never);
+    const known = { meta: exportMeta(), pictures: exportPictures() };
+    if (!knowsMore(known, saved) && !holdsRemoved(saved?.pictures)) return;
+    const sealed = await seal(backupKey, JSON.stringify(known));
+    if (mine === account) await client.setAccountData(ownDetailsType as never, sealed as never);
   } catch { /* Tried again when something changes or the app next starts. */ }
   finally {
     running = false;

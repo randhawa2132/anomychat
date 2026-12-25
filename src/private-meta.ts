@@ -90,8 +90,9 @@ export function absorbPrivateMeta(event: MatrixEvent, room: Room | null | undefi
   // Entries saved by older versions, or before sending, do not know their message yet.
   const locate = (entry: Named | undefined, value: string | undefined) => { if (ref && entry && !entry.ref && entry.value === value) { entry.ref = ref; located = true; } };
   for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
-    const value = text(content[field], max);
-    if (!value || !room.currentState.maySendStateEvent(stateType, sender)) continue;
+    // An empty description means it was removed.
+    const value = field === "topic" && content.topic === "" ? "" : text(content[field], max);
+    if (value === undefined || !room.currentState.maySendStateEvent(stateType, sender)) continue;
     locate(cache.rooms[roomId]?.[field], value);
     if ((cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts) continue;
     cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts, ref } };
@@ -119,11 +120,11 @@ export function ownNameSaved(): "none" | "unsent" | "sent" {
 }
 
 const newer = (theirs: Named, mine: Named | undefined) => !mine || theirs.ts > mine.ts || theirs.ts === mine.ts && theirs.value > mine.value;
-function shared(entry: unknown, max: number): Named | undefined {
+function shared(entry: unknown, max: number, mayBeEmpty = false): Named | undefined {
   const item = entry as Partial<Named> | null | undefined;
-  const value = text(item?.value, max);
+  const value = mayBeEmpty && item?.value === "" ? "" : text(item?.value, max);
   const ts = Number(item?.ts);
-  if (!value || !(ts >= 0) || ts > Date.now() + maxClockSkewMs) return undefined;
+  if (value === undefined || !(ts >= 0) || ts > Date.now() + maxClockSkewMs) return undefined;
   const ref = item?.ref;
   return { value, ts, ...(Array.isArray(ref) && typeof ref[0] === "string" && typeof ref[1] === "string" ? { ref: [ref[0], ref[1]] as Ref } : {}) };
 }
@@ -144,7 +145,7 @@ export function mergeMeta(data: unknown): boolean {
   for (const [id, room] of Object.entries(other?.rooms && typeof other.rooms === "object" ? other.rooms : {})) {
     if (!id.startsWith("!")) continue;
     for (const [field, max] of [["name", 120], ["topic", 300]] as const) {
-      const entry = shared(room?.[field], max);
+      const entry = shared(room?.[field], max, field === "topic");
       if (!entry || !newer(entry, cache.rooms[id]?.[field])) continue;
       cache.rooms[id] = { ...cache.rooms[id], [field]: entry };
       changed = true;
@@ -165,7 +166,7 @@ export function privateRoomName(roomId: string): string | undefined {
 }
 
 export function privateTopic(roomId: string): string | undefined {
-  return cache.rooms[roomId]?.topic?.value;
+  return cache.rooms[roomId]?.topic?.value || undefined;
 }
 
 export function privatePersonName(userId: string): string | undefined {
@@ -229,16 +230,16 @@ export async function sendRoomMeta(client: MatrixClient, room: Room, update: { n
   const name = may("m.room.name") ? update.name ?? privateRoomName(room.roomId) : undefined;
   const topic = may("m.room.topic") ? update.topic ?? privateTopic(room.roomId) : undefined;
   const ownName = privatePersonName(ownId);
-  if (!name && !topic && !ownName) return;
+  if (!name && topic === undefined && !ownName) return;
   // Says which detail is new, so the chat can show "changed the group name" once and not for every repeat.
   const before = cache.rooms[room.roomId];
   const changed = [...(name && update.name && before?.name && before.name.value !== name ? ["name"] : []), ...(topic && update.topic && before?.topic?.value !== topic ? ["topic"] : [])];
   await requireKnownIdentities(client, room);
-  const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic ? { topic } : {}), ...(changed.length ? { changed } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
+  const { event_id } = await client.sendEvent(room.roomId, roomMetaType as never, { ...(name ? { name } : {}), ...(topic !== undefined ? { topic } : {}), ...(changed.length ? { changed } : {}), members: ownName ? { [ownId]: ownName } : {} } as never);
   // This device does not have to read its own message back to show the name.
   if (update.name) keepRoomName(room.roomId, update.name);
-  const newTopic = text(update.topic, 300);
-  if (newTopic && topic === newTopic) { cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], topic: { value: newTopic, ts: Date.now(), ref: [room.roomId, event_id] } }; save(); }
+  const newTopic = update.topic === "" ? "" : text(update.topic, 300);
+  if (newTopic !== undefined && topic === newTopic) { cache.rooms[room.roomId] = { ...cache.rooms[room.roomId], topic: { value: newTopic, ts: Date.now(), ref: [room.roomId, event_id] } }; save(); }
   const kept = cache.rooms[room.roomId]?.name;
   if (kept && !kept.ref && kept.value === name) { kept.ref = [room.roomId, event_id]; save(); }
 }

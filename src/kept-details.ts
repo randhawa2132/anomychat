@@ -1,14 +1,15 @@
 // Names and pictures are ordinary encrypted messages, so in a busy chat they soon fall out of the part that is loaded.
 // This remembers where they are. The server gets only room and message IDs, never what is in them.
 import { ConnectionError, MatrixEvent, type MatrixClient } from "matrix-js-sdk";
-import { key } from "./events.ts";
+import { key, storageKey } from "./events.ts";
 import { absorbPrivateMeta, metaRefs, ownNameSaved, sendRoomMeta, unsentRoomNames } from "./private-meta.ts";
 import { cleanRefs, sameRefs, type Ref } from "./refs.ts";
 
 const accountData = key("kept_details");
 const pictures = new Map<string, MatrixEvent>();
 // Deleted pictures, so the copy shared between devices cannot bring them back.
-const removed = new Set<string>();
+let removed = new Set<string>();
+let removedKey = "";
 let readable: ((event: MatrixEvent) => string | null) | null = null;
 let unread: Ref[] = [];
 let stored: Ref[] | null = null;
@@ -20,7 +21,8 @@ export function forgetKept(): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   pictures.clear();
-  removed.clear();
+  removed = new Set();
+  removedKey = "";
   unread = [];
   stored = null;
 }
@@ -67,9 +69,19 @@ export function importPictures(data: unknown): boolean {
 /** True when the shared copy still holds a picture that was deleted. */
 export const holdsRemoved = (shared: Record<string, unknown> | undefined): boolean => Object.values(shared ?? {}).some((item) => removed.has((item as SharedPicture | null)?.id ?? ""));
 
+function removedPictures(): string[] {
+  try { const saved: unknown = JSON.parse(localStorage.getItem(removedKey) || "[]"); return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : []; }
+  catch { return []; }
+}
+
 export function dropPicture(eventId: string): void {
   removed.add(eventId);
-  for (const [slot, event] of pictures) if (event.getId() === eventId) pictures.delete(slot);
+  for (const [slot, event] of pictures) {
+    if (event.getId() !== eventId) continue;
+    pictures.delete(slot);
+    // Kept over a restart, which may come before the shared copy is written again.
+    try { if (removedKey) localStorage.setItem(removedKey, JSON.stringify([...removedPictures(), eventId].slice(-200))); } catch { /* Storage is full. */ }
+  }
   unread = unread.filter(([, id]) => id !== eventId);
 }
 
@@ -94,6 +106,8 @@ export function saveKeptSoon(client: MatrixClient): void {
 /** Loads what the newest messages no longer show. `slotOf` names a picture's place, or returns null for anything else. */
 export async function loadKept(client: MatrixClient, slotOf: (event: MatrixEvent) => string | null, older: Ref[], changed: () => void): Promise<void> {
   readable = slotOf;
+  removedKey = `${storageKey("removed-pictures-v1")}:${client.getUserId()}`;
+  for (const id of removedPictures()) removed.add(id);
   const mine = ++run;
   clearTimeout(saveTimer);
   saveTimer = undefined;
@@ -120,7 +134,7 @@ async function loadOnce(client: MatrixClient, mine: number, older: Ref[], change
         const event = room.findEventById(eventId) ?? new MatrixEvent({ ...await client.fetchRoomEvent(roomId, eventId), room_id: roomId, event_id: eventId });
         await client.decryptEventIfNeeded(event);
         if (mine !== run) return;
-        if (event.isRedacted()) continue;
+        if (event.isRedacted()) { removed.add(eventId); continue; }
         // Readable once the recovery key is entered.
         if (!event.isEncrypted() || event.isDecryptionFailure()) { missing.push(ref); continue; }
         const slot = readable!(event);
