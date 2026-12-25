@@ -325,6 +325,10 @@ const pictureUrls = new Map<string, string>();
 const maxPictures = 300;
 const maxPictureBytes = 5 * 1024 * 1024;
 const openingOnce = new Set<string>();
+// Kept after a photo leaves the cache, so its place in the chat keeps its size.
+const photoSizes = new Map<string, [width: number, height: number]>();
+const triedPhotos = new Set<string>();
+const maxAutomaticPhotoBytes = 10 * 1024 * 1024;
 // Event ids whose object URL an open dialog still needs.
 const pinnedMedia = new Set<string>();
 let viewedOnceIds: string[] = [];
@@ -611,6 +615,8 @@ function clearMediaUrls(): void {
   mediaNodes.clear();
   mediaCacheBytes = 0;
   loadingPictures.clear();
+  photoSizes.clear();
+  triedPhotos.clear();
   pictureTries.clear();
 }
 
@@ -4250,21 +4256,13 @@ function renderApp(): void {
           const save = () => void saveMedia(eventId, media, mime, filename);
           if (cachedUrl && (message.msgtype === "m.audio" || isVideo)) {
             bubble.append(playerElement(eventId, cachedUrl, isVideo ? filename : `Voice message from ${event.getSender() || "unknown"}`, isVideo));
-          } else if (cachedUrl && isPhoto) {
-            const open = element("button", "photo-button");
-            open.type = "button";
-            open.ariaLabel = `Open photo ${filename}`;
-            const preview = element("img", "media-image");
-            preview.src = cachedUrl;
-            preview.alt = filename;
-            open.append(preview);
-            open.addEventListener("click", () => viewPhoto(eventId, cachedUrl, filename, save));
-            bubble.append(open);
-          } else if (isPhoto || isVideo || message.msgtype === "m.audio") {
-            const load = element("button", "media-action", isPhoto ? "View photo" : isVideo ? "Play video" : "Play voice message");
+          } else if (isPhoto) {
+            bubble.append(photoButton(eventId, media, mime, filename, save, Number(message.info?.size)));
+          } else if (isVideo || message.msgtype === "m.audio") {
+            const load = element("button", "media-action", isVideo ? "Play video" : "Play voice message");
             load.type = "button";
             load.addEventListener("click", () => void openMedia(eventId, media, mime));
-            bubble.append(withIcon(load, isPhoto ? "image" : "play-fill"));
+            bubble.append(withIcon(load, "play-fill"));
           }
           if (message.msgtype !== "m.audio" && !isPhoto) {
             const download = element("button", "media-action", isVideo ? "Save video" : "Save file");
@@ -4919,6 +4917,48 @@ async function saveMedia(eventId: string, media: EncryptedMedia, mime: unknown, 
     if (savesWithApp && await confirmAction("File saved", name, "Open file")) await openSavedFile().catch((error) => setStatus(errorMessage(error)));
     return true;
   } catch (error) { setStatus(`Could not save: ${errorMessage(error)}`); return false; }
+}
+
+/** A photo in the chat: it loads when scrolled to, and a tap opens it full screen. */
+function photoButton(eventId: string, media: EncryptedMedia, mime: unknown, name: string, save: () => void, bytes: number): HTMLElement {
+  const url = mediaUrlFor(eventId);
+  const size = photoSizes.get(eventId);
+  const button = element("button", size ? "photo-button" : "media-action", size ? "" : "View photo");
+  button.type = "button";
+  button.ariaLabel = size ? `Open photo ${name}` : "View photo";
+  if (size) {
+    const picture = element(url ? "img" : "span", "media-image");
+    if (picture instanceof HTMLImageElement) { picture.src = url!; picture.alt = name; }
+    picture.style.width = `${Math.round(size[0] * Math.min(1, 320 / size[1]))}px`;
+    picture.style.aspectRatio = `${size[0]} / ${size[1]}`;
+    button.append(picture);
+  } else withIcon(button, "image");
+  button.addEventListener("click", () => void (async () => {
+    try { viewPhoto(eventId, await loadMediaUrl(eventId, media, mime), name, save); }
+    catch (error) { setStatus(`Could not open photo: ${errorMessage(error)}`); }
+  })());
+  if ((url && size) || triedPhotos.has(eventId) || bytes > maxAutomaticPhotoBytes) return button;
+  const seen = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    seen.disconnect();
+    if (triedPhotos.has(eventId)) return;
+    triedPhotos.add(eventId);
+    void (async () => {
+      const image = new Image();
+      image.src = await loadMediaUrl(eventId, media, mime);
+      await image.decode();
+      photoSizes.set(eventId, [image.naturalWidth, image.naturalHeight]);
+      triedPhotos.delete(eventId);
+      const shown = root!.querySelector(`.message[data-event-id="${CSS.escape(eventId)}"] :is(.photo-button, .media-action)`);
+      const timeline = shown?.closest<HTMLElement>(".timeline");
+      if (!shown || !timeline) return;
+      const below = timeline.scrollHeight - timeline.scrollTop;
+      shown.replaceWith(photoButton(eventId, media, mime, name, save, bytes));
+      timeline.scrollTop = timeline.scrollHeight - below;
+    })().catch(() => { /* The button stays, and a tap says what is wrong. */ });
+  });
+  seen.observe(button);
+  return button;
 }
 
 /** Shows a photo over the whole screen. */

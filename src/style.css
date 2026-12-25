@@ -260,7 +260,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .day-heading{align-self:center;padding:4px 12px;border-radius:12px;background:var(--surface-soft);color:var(--muted);font-size:12px;margin:6px 0}
 .jump-latest{position:sticky;bottom:4px;align-self:flex-end;display:grid;place-items:center;flex:none;width:40px;height:40px;border:1px solid var(--border);border-radius:50%;background:var(--surface);color:var(--accent-strong);box-shadow:0 3px 14px #0003;font-size:18px;z-index:2}.jump-latest[hidden]{display:none}
 .photo-button{display:block;padding:0;border:0;background:none;border-radius:10px;overflow:hidden}.photo-button .media-image{display:block}.media-video{display:block;max-width:100%;max-height:360px;border-radius:10px}.message .media-caption{display:block;margin-top:4px}
-.photo-viewer{width:min(1100px,calc(100vw - 20px));max-width:none}.photo-viewer img{display:block;max-width:100%;max-height:70dvh;margin:0 auto 12px;object-fit:contain;cursor:zoom-in}.photo-viewer.zoomed img{max-width:none;max-height:none;cursor:zoom-out}
+
 .attachment-list{display:grid;gap:8px;max-height:40dvh;overflow-y:auto}.attachment-row{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere;font-size:13px}.attachment-row img{width:56px;height:56px;object-fit:cover;border-radius:8px;flex:none}
 .section-header{gap:8px}.section-header h2{flex:1}
 .call-dialog .call-control.on .call-control-icon{background:#f3e8e1;color:#171514}
@@ -297,3 +297,11 @@ body:has(>#app>.app-shell){overflow:hidden;overscroll-behavior:none}.room-list,.
 :root[data-theme="dark"] .login-page:has(.opening-logo),:root .login-page:has(.opening-logo){background:var(--bg)}
 @media(prefers-color-scheme:dark){:root:not([data-theme]){background:#0d0d0e}}
 details.settings-card{padding:0;margin-bottom:10px;border-radius:14px;box-shadow:none}.settings-card>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;cursor:pointer;list-style:none}.settings-card>summary::-webkit-details-marker{display:none}.settings-card>summary h2{margin:0;font-size:15px}.settings-card>summary>.icon{color:var(--muted);transition:transform .2s}.settings-card[open]>summary>.icon{transform:rotate(180deg)}.settings-body{padding:2px 18px 16px}
+/* The chat keeps its own place when a photo loads. */
+.timeline{overflow-anchor:none}.photo-button .media-image{margin:0;max-width:100%;background:var(--surface-soft)}
+dialog.photo-viewer{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:#000;color:#fff;overflow:auto}
+.photo-viewer .dialog-heading,.photo-viewer .primary{position:fixed;z-index:1;margin:0}
+.photo-viewer .dialog-heading{top:calc(10px + var(--safe-top));right:12px;left:16px}.photo-viewer h2{margin:0;color:#fff;font-size:17px;text-shadow:0 1px 4px #000}
+.photo-viewer .dialog-close,.photo-viewer .primary{border:0;background:#1a1a1bcc;color:#fff}
+.photo-viewer .primary{bottom:calc(16px + var(--safe-bottom));left:0;right:0;width:fit-content;margin-inline:auto}
+.photo-viewer img{display:block;width:100%;height:100%;object-fit:contain;cursor:zoom-in}.photo-viewer.zoomed img{width:200%;height:auto;min-height:100%;cursor:zoom-out}
