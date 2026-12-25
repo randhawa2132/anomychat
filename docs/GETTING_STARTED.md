@@ -69,7 +69,7 @@ Skip this on a VPS. Your router blocks visitors by default, so you must let them
 | --- | --- | --- |
 | 80 and 443 | TCP | Opening the app |
 | 3478 | TCP and UDP | Calls |
-| 49160 to 49200 | UDP | Calls |
+| 49160 to 50159 | UDP | Calls |
 
 Do not open any other ports.
 
@@ -175,7 +175,7 @@ sudo apt install -y unattended-upgrades
 
    ```sh
    sudo ufw allow 3478
-   sudo ufw allow 49160:49200/udp
+   sudo ufw allow 49160:50159/udp
    ```
 
 ## Something is not working
@@ -185,7 +185,7 @@ sudo apt install -y unattended-upgrades
 | The page does not open anywhere | Check the DNS records (step 2) and, at home, ports 80 and 443 (step 3) |
 | It opens on mobile data but not on home Wi-Fi | Your router cannot reach itself. Look for **NAT loopback** or **Hairpin NAT** in its settings |
 | "Not secure" warning | Wait five minutes. If it stays, port 80 is closed or the DNS records are wrong |
-| Calls ring but there is no sound or picture | Ports 3478 and 49160 to 49200 are closed, or your public address changed |
+| Calls ring but there is no sound or picture | Ports 3478 and 49160 to 50159 are closed, or your public address changed |
 | The installer stopped | Read the last line, fix that, and run it again |
 | The installer says another website is running | Something else uses this computer for web pages. Use a different computer |
 | "Older installation that needs one manual step" | Follow [Update code](DEPLOYMENT.md#update-code-without-overwriting-branding-or-data) |

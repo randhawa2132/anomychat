@@ -91,7 +91,7 @@ open_firewall() {
   command -v ufw >/dev/null && [[ "$(as_root ufw status)" == *"Status: active"* ]] || return 0
   as_root ufw allow 80/tcp >/dev/null
   as_root ufw allow 443/tcp >/dev/null
-  if as_root test -f "$folder/infra/server/data/turn/turnserver.conf"; then as_root ufw allow 3478 >/dev/null; as_root ufw allow 49160:49200/udp >/dev/null; fi
+  if as_root test -f "$folder/infra/server/data/turn/turnserver.conf"; then as_root ufw allow 3478 >/dev/null; as_root ufw allow 49160:50159/udp >/dev/null; fi
 }
 
 start() {
@@ -174,7 +174,7 @@ main() {
   note "Chat:             https://$host"
   note "Manage members:   https://admin.$host   (sign in as $admin)"
   if [[ -n "${local_ip:-}" && "$local_ip" != "$public_ip" ]] || [[ "$calls" == no ]]; then
-    note "At home? Open these ports in your router to this computer: 80 and 443 (TCP)$([[ "$calls" == yes ]] && echo ', 3478 (TCP and UDP), 49160-49200 (UDP)')."
+    note "At home? Open these ports in your router to this computer: 80 and 443 (TCP)$([[ "$calls" == yes ]] && echo ', 3478 (TCP and UDP), 49160-50159 (UDP)')."
   fi
   note "Next: add your people, then set up backups and lock down the machine."
   note "Guide: https://github.com/randhawa2132/anomychat/blob/main/docs/GETTING_STARTED.md"

@@ -51,7 +51,7 @@ relay-ip=$lan_ip
 external-ip=$external_ip
 listening-port=3478
 min-port=49160
-max-port=49200
+max-port=50159
 realm=$public_host
 use-auth-secret
 static-auth-secret=$secret
@@ -79,5 +79,5 @@ turn_user_lifetime: 3600000
 turn_allow_guests: false
 EOF
 chmod 600 "$turn_config" "$turn_secret" "$homeserver"
-echo "TURN configured for $public_host. Forward TCP/UDP 3478 and UDP 49160-49200 to $lan_ip before starting it."
+echo "TURN configured for $public_host. Forward TCP/UDP 3478 and UDP 49160-50159 to $lan_ip before starting it."
 echo "Run: cd '$server_dir' && docker compose --profile turn up -d turn && docker compose restart synapse"
