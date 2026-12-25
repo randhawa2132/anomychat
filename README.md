@@ -1,3 +1,5 @@
+![AnomyChat: private chats and calls, on a server you own](docs/images/banner.png)
+
 # AnomyChat
 
 A private messenger that a family, team or community runs on its own computer. Chats, files and calls are end-to-end encrypted, accounts need no phone number, and only people you add can join. It is built on [Matrix](https://matrix.org/), an open standard, and works in the browser and as an Android app.
