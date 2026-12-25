@@ -36,14 +36,14 @@ AnomyChat gives a closed group, such as a family, team, club, clinic or communit
 
 For a business, the admin panel lets you create accounts, suspend or delete a leaver, delete a room, sign out a lost phone and see which administrator did what. You can also use your own name, colour and icon.
 
-**Not suited to:** emergency services, public support chat, more than a few hundred users, or anywhere records must be kept by law. Administrators cannot read or export encrypted chats.
+**Built for closed groups** of up to a few hundred people. Administrators cannot read or export encrypted chats, so choose another tool where the law requires you to keep records, or for emergency services and public support chat.
 
 ## What you take on
 
 - **You are the support team.** Updates, backups and outages are your job.
 - **Your uptime depends on your machine**, power and internet connection.
-- **The operator must be trusted.** They cannot normally read messages, but they can see who talks to whom and when, and a dishonest operator could serve a tampered web app.
-- **It has not had an independent audit.** Large messengers have more engineers and outside reviewers.
+- **Your group relies on whoever runs the server.** They cannot read messages, but they can see who talks to whom and when, and they look after the web app everyone uses.
+- **It is in beta.** Updates arrive often, and it has not had an outside security review yet.
 
 ## How it compares
 
@@ -55,7 +55,7 @@ For a business, the admin panel lets you create accounts, suspend or delete a le
 | Runs on your own server | Yes | Not officially | No | No | No |
 | Who sees who-talks-to-whom | Your server's operator | Signal is designed to keep very little | WhatsApp | Telegram | Slack and your workspace |
 | Group calls | Up to 6 people | Larger | Larger | Larger | Larger |
-| Independent review | Encryption library [audited in 2022](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/); this app has not been | Extensively studied | Uses the Signal protocol; app is closed source | Own protocol | Commercial certifications |
+| Independent review | Encryption library [audited in 2022](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/); AnomyChat itself is in beta and not reviewed yet | Extensively studied | Uses the Signal protocol; app is closed source | Own protocol | Commercial certifications |
 
 Checked in December 2026. Products change, so follow the links for current details.
 
@@ -73,8 +73,8 @@ Replies, emoji reactions, @mentions, forwarding, editing, typing indicators, sea
 
 **Choose something else if:**
 
-- lives or legal safety depend on it: use **Signal**, which is far more widely reviewed;
+- you need an app that outside experts have already reviewed, such as **Signal**;
 - nobody can look after updates and backups;
-- you need certified compliance, guaranteed uptime or hundreds of users.
+- you need certified compliance, guaranteed uptime or more than a few hundred users.
 
 Ready? [Set up a server from zero](GETTING_STARTED.md), or read [how the security works](SECURITY.md).

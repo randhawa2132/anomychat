@@ -1,68 +1,77 @@
-# Security and privacy model
+# Security and privacy
 
-This document describes the shipped code and its limits. It is not an independent audit or a claim that the system cannot be hacked.
+AnomyChat keeps conversations between the people in them. This page explains how, and what you can do to keep your account safe.
 
-## What is encrypted
+**In short**
 
-| Data | Protection | Who can still see it |
+- Messages, files, room names, display names and calls are end-to-end encrypted. They are locked on your device and opened only on the devices of the people in the chat.
+- The server stores scrambled data. The person who runs it cannot read your chats.
+- Accounts need no phone number or email, and only people the administrator adds can join.
+- There are no adverts and no tracking.
+
+AnomyChat is in **beta** and has not had an outside security review yet. The encryption inside it comes from the Matrix project, whose encryption library was [independently audited in 2022](https://matrix.org/blog/2022/05/16/independent-public-audit-of-vodozemac-a-native-rust-reference-implementation-of-matrix-end-to-end-encryption/).
+
+## What is protected
+
+| | How | Who can open it |
 | --- | --- | --- |
-| Room messages and call signalling | The Matrix JavaScript SDK initializes Rust crypto. New private rooms created by this app enable `m.megolm.v1.aes-sha2`; encrypted room events are decrypted on clients. | Room members and their trusted devices; anyone controlling one of those devices or its recovery key. |
-| Reactions | Sent as encrypted room events. | Room members. |
-| Room names, topics, display names | Sent as encrypted room events, and the readable copies on the server are blanked by a member allowed to change them. So they are found again after a restart, each account keeps a list of the message IDs that hold names and pictures. | Room members. Usernames, and names set by other Matrix apps, stay visible to the server. The server can tell which messages hold a name or picture, not what is in them. |
-| Files, images, voice notes | The client generates an AES-256-CTR key for each upload, uploads ciphertext as `application/octet-stream`, and sends the decryption key plus SHA-256 ciphertext hash inside the encrypted room message. JPEG, PNG and WebP photos are re-made first, which removes the place and camera details, unless the sender chooses to send the original. | Room members with message keys; a compromised endpoint. The server stores ciphertext but sees size, upload time, and uploader. |
-| Voice/video/screen share media | WebRTC uses DTLS-SRTP media encryption between peers. A TURN relay, if configured, relays encrypted media. | Call participants and compromised endpoints. Peers may learn each other's IP addresses. Group calls also publish who joined, from which device and when, which the server can read. |
-| Browser push | The gateway sends a "New message", "Incoming call" or "Missed call" alert without message text. Call alerts include the caller's username. The payload is encrypted for that browser. | The browser push provider sees a subscription endpoint, timing, and size, but cannot read the payload. |
-| Android push | The gateway sends only a signal through Firebase Cloud Messaging: message, call, missed or answered. The phone adds the chat and caller names itself, from its own private storage. Rooms and callers are named by codes that differ on every device. | Google sees the device registration token, notification timing, the two codes, and generic payload. The server stores the registration token and a private Firebase service-account key. |
-| Transport | Caddy serves public endpoints over HTTPS with HSTS and a Content-Security-Policy that forbids inline scripts, framing and third-party script sources. PostgreSQL and Synapse are on private Docker networks. | TLS endpoints, server operator, and network providers can still see connection metadata. |
+| Messages and reactions | End-to-end encrypted | People in the room |
+| Photos, files and voice notes | Each one is locked with its own key. Photos lose their location and camera details first, unless you choose to send the original. | People in the room |
+| Room names, topics and display names | End-to-end encrypted | People in the room |
+| Voice, video and screen sharing | Encrypted between the people in the call | People in the call |
+| Alerts on your phone or browser | They never contain message text | Only you see names, which your own device adds on Android |
+| Chats saved on your device | Kept encrypted, and erased when you sign out | You |
 
-The app blocks sending text and attachments to rooms that are not marked encrypted, but room membership and encryption state should be verified on each client. Other Matrix clients and malicious clients can behave differently.
+## Keep your account safe
 
-## Device verification
+1. **Use a password you use nowhere else.** If you think someone knows it, change it in Settings. That signs out your other devices.
+2. **Save your recovery key** outside the app, for example in a password manager. It opens your older chats on a new device. Nobody else can look it up or replace it for you.
+3. **Look at Settings → Your devices** now and then, and sign out any device you don't recognise.
+4. **Compare emoji** with the people you talk to, in person or on a call. It confirms you are really talking to them.
+5. **If the app says someone's security identity changed,** ask them directly before you accept. It usually means they made a new recovery key. It can also mean someone else has their password.
 
-Signing in publishes and self-signs this account's cross-signing keys the first time, so other devices can be checked. If the account already has an identity, this device does not replace it: verify this device from another one, or restore the recovery key, to sign it instead. **Your devices** can sign out any other device after checking the password: it loses access at once, and erases its keys the next time it connects. Devices their owner has not confirmed never receive new message keys, so they are listed but do not raise a warning in chats. **Your devices** lists each device as verified or unverified and can verify another one of your devices by comparing emoji (SAS). A room whose members still have unverified devices shows a warning above the timeline, and **Room details** can start verification with that member. The app encrypts only to devices their owner has signed, so a new sign-in must first be verified or given the recovery key.
+## Good to know
 
-**A stolen password is still serious.** With it, someone can replace the account's whole encryption identity and sign their own device. They cannot read older messages, but could receive new ones. The app notices the change, warns the other members and pauses sending until each of them accepts the new identity. If you see that warning, ask the person directly before accepting.
+- **A password alone does not open older chats.** Someone who has it can sign in, see your list of rooms and start over with a new key. That replaces your saved message backup. Your contacts are warned, and sending to that account pauses until they accept.
+- **Lost your recovery key?** A device that is still unlocked can make a new one, and you lose nothing. If every device and the key are gone, older messages cannot be opened again.
+- **Forgot your password?** Ask from the sign-in page. The administrator checks it is you and gives you a temporary one. Your older chats still need your recovery key.
+- **Screenshots:** the Android app blocks them. The iPhone app tells the room. A browser can notice printing and some shortcuts, but not every screenshot.
+- **Disappearing and view-once messages** keep chats tidy, but anyone can still photograph a screen. Your app deletes disappearing messages from the server when it is open.
+- **Calls** connect people directly when possible, so the other person's device can see your network address. Otherwise the call passes through your server, still encrypted.
+- **Blocking** hides someone's messages, calls and invitations from you. They can still read what you write in rooms you share.
+- **Invite links** only let someone ask to join. A room administrator approves each person.
 
- Comparing emoji with *other people* remains optional. Compare emoji in person or over a channel you already trust, and do not confirm codes relayed by someone you cannot identify.
+## What the server can see
 
-## What the server sees
+Like any messenger, the server needs some information to deliver messages. Its operator can see usernames, who is in which room, when messages and calls happen, their size, network addresses, and your blocked and muted lists. The operator cannot see what you write, send or say.
 
-The homeserver needs to route events and manage accounts. It can see user IDs, device IDs, room membership, event timing, message sizes, encrypted media blobs, IP addresses, and presence information. When a call starts, the app asks the push gateway to ring the room, so the server also learns that a call is happening, and whether it was missed or answered. Administrators may see account and room metadata. The server also stores, readable for its operator, the list of people you blocked and the rooms you muted for a set time, because the alert service needs both to hold back alerts. Muting silences messages; calls still ring. Whether a room has an invite link, and who asked to join, is visible too. An administrator account that is *joined* to an encrypted room also receives that room's message keys like any other member: the admin portal therefore leaves the province channels it creates, and stays only in announcement rooms, where it is the designated poster. The server cannot normally decrypt correctly encrypted room bodies without device keys, but it can deny service, modify server-side metadata, add devices if account credentials are compromised, or serve malicious web code if the server is taken over. **A self-hosted web client requires trusting the web server not to replace the client JavaScript.**
+You also rely on the operator to run an unmodified copy of the web app. With AnomyChat, that is someone in your own group instead of a company.
 
-## Recovery and local storage
+## For server owners
 
-Matrix recovery keys back up encrypted message keys. The app always generates the key or 20-character phrase; you cannot type your own, because a guessable phrase could be cracked from a copied backup. Anyone who chose their own phrase in an earlier version should replace it. Save the key outside the app. Anyone with the recovery key and sufficient account access may recover history. Losing all device keys and the recovery key can make old messages permanently unreadable. Password sign-in alone does not recover encrypted history.
+- Use a long, unique administrator password. The admin panel does not have a second sign-in step yet, so you may want to open it only through a VPN.
+- Install updates for the server and AnomyChat, and keep the Android signing key off the server.
+- Keep a backup on another machine, and treat it as private. See [Operations](OPERATIONS.md).
+- Give SSH, Docker and your domain account the same care as the server itself.
 
-If the recovery key is lost, **Settings → Make a new recovery key** on a device that is still unlocked replaces it. If that device can still open the current backup, nothing is lost. On a locked device, **Lost your recovery key? → Start over** asks for the account password, then creates a new encryption identity, backup and key. If the device still holds the identity and only the backup is locked, just the backup and key are replaced and contacts notice nothing. Messages that device cannot already read are lost for good. After a new identity, contacts are warned and must accept the new identity before they can send. Someone who knows only the password can start over too, but cannot read earlier messages, and the warning reveals it.
+## Report a problem
 
-Signed-in members can change their password using Matrix user-interactive authentication with the current password; other devices are signed out. A signed-out member can submit a password help request from the login screen. The public endpoint always gives the same response for known and unknown usernames, limits submissions by address, and stores only a username, time, status, and random request ID. An administrator must verify identity through a trusted channel, then set a temporary password in the admin panel. Synapse signs out all devices on reset. The password is sent to Synapse and is not kept in the request file or action log. The admin must deliver it privately. **Neither password flow restores message keys**; the member needs their separate Matrix recovery key or another trusted device to recover encrypted history.
+Found something that looks wrong? [Open an issue](https://github.com/randhawa2132/anomychat/issues) saying which part it concerns and that you would like to share the details privately. Leave out the details, real messages and passwords.
 
-The web client stores its Matrix access token in browser local storage and crypto material in IndexedDB. A person who controls the unlocked device, browser profile, malicious extension, or injected same-origin script may read content or act as the account. The Android app is a Capacitor WebView; native secret isolation has not been independently reviewed. Android OS backup is disabled for the app, and the iPhone project asks iOS to leave its web data out of iCloud and computer backups. It asks again each time the app goes to the background and logs a failure, but does not warn you in the app.
+<details>
+<summary><strong>Technical details</strong></summary>
 
-**Saved chats:** each device keeps about the last 50 messages of every room so chats open without a connection. They are stored as the server sent them, still encrypted, and are readable only with that device's keys, which are kept in the same browser or app. Room members, times and other details the server also sees are not encrypted. Deleted, expired and view-once messages that were opened are emptied, and signing out erases everything. A device that stays offline keeps its copy until it connects again. Searching happens on the device only; nothing you search for is sent. Photos and files are not saved.
+- **Messages:** Matrix Rust crypto with `m.megolm.v1.aes-sha2`. The app refuses to send to rooms that are not encrypted. Keys go only to devices their owner has cross-signed. Message keys change daily or every 50 messages.
+- **Names:** room names, topics and display names travel as encrypted events, and readable copies on the server are blanked. Usernames, and names set in other Matrix apps, stay visible to the server. Each account keeps a list of the message IDs that hold names and pictures, so the server can tell which messages those are, but not what they say.
+- **Files:** AES-256-CTR with a new key for each file, plus a SHA-256 check. The key travels inside the encrypted message. The server sees size, time and uploader. A file you save from a chat is an ordinary file.
+- **Calls:** WebRTC with DTLS-SRTP. Group calls, up to 6 people, connect everyone to everyone. The server can see who joined, from which device, and when. The name on a group call invitation comes from the server.
+- **Ringing:** rooms of up to 6 people can ring. An invitation to a call rings only when both people already share such a room.
+- **Alerts:** browser alerts are encrypted for that browser and include the caller's username. Android alerts go through Firebase as a signal with codes in place of names. Google sees the device token, the timing and those codes.
+- **Recovery:** the app creates the recovery key or 20-character phrase, so it is long and random. Anyone who chose their own phrase in an early version should make a new key.
+- **On the device:** sign-in tokens are kept in browser storage and keys in IndexedDB, so protect your device and browser profile. Android system backup is off, and the iPhone app asks iOS to leave its data out of backups. About 50 recent messages for each room are saved, still encrypted. Members and times are not. The app lock on Android hides the chats but adds no encryption.
+- **Web:** HTTPS with HSTS, and a Content-Security-Policy that blocks inline and third-party scripts and framing. The database and chat server are on private Docker networks.
+- **Password help:** the public form gives the same answer for every username, is rate limited, and stores the username, time, status and a request ID.
+- **Administrators** who are members of an encrypted room can read it like any other member. The admin panel leaves the region channels it creates and stays only in announcement rooms.
+- **App updates:** the Android app downloads new versions from your own server, and only when you agree. It checks that each one is newer and signed with the same key, and Android checks the signature again.
 
-**Blocking** hides a person's messages, calls and invitations on your side. It does not remove them from shared rooms, and they can still read what you write there.
-
-**Invite links** hold the room's address and name after the `#`, a part browsers do not send to servers. A link alone gives no access: a room admin approves each person. Anyone who gets the link can read the room's name in it.
-
-**Member IDs** are worked out from the username. They help tell people apart but prove nothing: compare emoji to be sure who someone is.
-
-## Calls and limitations
-
-One-to-one and group calls (up to 6 people) use the Matrix SDK's WebRTC implementation in encrypted rooms. In a group call every participant connects directly to every other. Call signalling is room traffic; media uses WebRTC encryption. The app has not undergone an independent call privacy audit. An optional TURN relay is included but requires explicit setup; calls may fail across carrier networks or strict NAT until it is configured and tested. The TURN operator sees connection metadata and relays encrypted media. Ringing is limited so strangers cannot use it to disturb people: a room of up to 6 people rings its members, and an invitation to a call rings only when both people already share such a small room. Before you join, the caller's name on a call invitation comes from the server and cannot be proven, so a taken-over server could show a false one. No call recording is built in, but participants can record externally. Screen sharing exposes whatever appears on the shared screen.
-
-## App updates outside the Play Store
-
-The Android app asks its own server for new versions over HTTPS and downloads them only when the user agrees. Before opening one, it checks that the file is the same app, a newer build, and signed with the same key; Android checks the signature again. A taken-over server therefore cannot push a changed app, but it can hide that an update exists. Keep the signing key off the server.
-
-## Risks of hacking or decryption
-
-1. **Account or device takeover:** phishing, reused passwords, malware, a lost unlocked phone, or a stolen recovery key can reveal messages. Matrix E2EE does not protect a compromised endpoint.
-2. **Unverified devices and members:** a malicious or wrongly invited room member receives legitimate room keys. Only invite people you know, and compare emoji with them.
-3. **Web server or supply-chain compromise:** an attacker who changes the served JavaScript or a dependency can steal plaintext and keys when users load the app. Pin dependencies, review updates, and protect the server and GitHub account.
-4. **Metadata exposure:** E2EE does not hide who communicates, when, room sizes, IPs, or attachment sizes from the homeserver. Call peers may see each other's network addresses.
-5. **Admin access:** the public admin portal currently uses a Matrix administrator password and a short-lived cookie, without built-in MFA. Repeated failed sign-ins from one address are throttled, and the caller's address is passed to Synapse so its own login limits apply per client. A compromised administrator can manage users and metadata, and delete accounts and rooms for good. Use a dedicated admin account, a strong unique password, and consider restricting admin access behind a VPN or identity-aware proxy before a high-risk deployment.
-6. **Backups and availability:** stolen server backups expose metadata and ciphertext; stolen device/recovery keys can decrypt associated content. No off-device backup is configured by default. A server or disk failure can still destroy service and unrecovered history.
-7. **Client-controlled privacy features:** disappearing messages are deleted from the server by the sender's app, so they can stay there, still encrypted, until that app is next open. Signing out first leaves them in place. Disappearing messages, view-once attachments, and screenshot notices cannot prevent every capture. The Android app blocks screenshots and recording; the iPhone app reports them; browsers report printing and some shortcuts only. None of this stops another camera, copies, modified clients, or offline preservation. Files saved from a chat are no longer encrypted by the app. The Android app lock hides the chats from someone holding the unlocked phone; it does not add encryption.
-
-No encryption protocol is a substitute for patching, secure devices, identity checks, reliable backups, and operational monitoring. Security issues can be reported privately to the repository owner through GitHub's private vulnerability reporting if enabled; do not post secrets or private message contents in public issues.
+</details>

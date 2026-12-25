@@ -1,6 +1,6 @@
 # Who AnomyChat is for
 
-AnomyChat is intended for a small, trusted circle or organization that wants to operate its own Matrix server and keep message content encrypted on client devices. An administrator must be comfortable maintaining Ubuntu, Docker, DNS, HTTPS, accounts, and backups. It is not a turnkey replacement for an audited enterprise messaging platform.
+AnomyChat is for families, teams and communities that want their own private messenger on their own computer. One person looks after the server. The [setup guide](GETTING_STARTED.md) walks through it step by step, and [Operations](OPERATIONS.md) covers updates and backups.
 
 ## Server
 
