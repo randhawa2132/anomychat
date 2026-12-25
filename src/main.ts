@@ -1244,15 +1244,8 @@ function guardCallEvents(target: MatrixClient): void {
   if (!handler) return;
   const handle = handler.handleCallEvent.bind(handler);
   const startedAt = Date.now();
-  const invites = new Set<string>();
   handler.handleCallEvent = async (event) => {
     if (!event.isEncrypted() || event.isDecryptionFailure()) return;
-    if (event.getType() === "m.call.invite") {
-      // The saved chats and the first sync can both bring the same call. Rejecting the copy would lose track of the real one.
-      const id = event.getId()!;
-      if (invites.has(id)) return;
-      invites.add(id);
-    }
     const roomId = event.getRoomId();
     if (!roomId) {
       // Group call setup must come from someone in that room.
