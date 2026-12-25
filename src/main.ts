@@ -45,6 +45,8 @@ import { changeMatrixPassword } from "./password";
 import { absorbPrivateMeta, answerNameRequest, askForName, clearPrivateMeta, isGroup, keepRoomName, loadPrivateMeta, metaChange, migratePlaintextMeta, nameMissing, ownNameSaved, privatePersonName, privateRoomName, privateTopic, roomKind, roomKindType, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { forgetOwnDetails, ownDetailsType, shareOwnDetails, shareSoon } from "./own-details";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
+import { absorbNearby, nearbyOnline, sendNearby, startNearby, stopNearby } from "./nearby";
+import { nearbyBubbles, nearbyCard } from "./nearby-ui";
 import "./style.css";
 
 // Must run before anything reads stored preferences below.
@@ -1073,6 +1075,7 @@ async function connect(session: SavedSession): Promise<void> {
   if (mine !== opening) { next.stopClient(); await store.destroy(); throw new Error("Sign-in was cancelled."); }
   client = next;
   currentSession = session;
+  startNearby(next, session.userId, renderFromSync, setStatus, blocked);
   // Asks the browser not to clear this data when space runs low.
   void navigator.storage?.persist?.().catch(() => {});
   void next.getProfileInfo(session.userId).then((profile) => {
@@ -1096,6 +1099,7 @@ async function connect(session: SavedSession): Promise<void> {
     // Retried on each sync until the alert's room has loaded.
     if (state === "PREPARED" || state === "SYNCING") {
       lastSyncAt = Date.now();
+      nearbyOnline(next, (roomId) => { const ttl = disappearingDuration(roomId); return ttl ? { [customKey("expires_in_ms")]: ttl } : {}; });
       if (pendingAlertRoom) openAlertRoom(pendingAlertRoom, pendingAlertAnswer);
       if (pendingAlertAlias) void openAlertAlias(pendingAlertAlias, pendingAlertAnswer);
     }
@@ -1116,6 +1120,7 @@ async function connect(session: SavedSession): Promise<void> {
     const metaRoom = next.getRoom(event.getRoomId());
     if (absorbPrivateMeta(event, metaRoom)) renderFromSync();
     answerNameRequest(next, event, metaRoom, blocked);
+    absorbNearby(event);
     saveKeptSoon(next);
     shareSoon(next, renderDetails);
     handleViewOnceReceipt(event);
@@ -3162,6 +3167,7 @@ async function signOut(options: { revoked?: boolean } = {}): Promise<void> {
   presenceCache.clear();
   viewedOnceIds = [];
   clearPrivateMeta();
+  stopNearby();
   openRoomMenu = null;
   unverifiedMembers.clear();
   changedMembers.clear();
@@ -4221,7 +4227,7 @@ function renderApp(): void {
     creditLink.rel = "noopener noreferrer";
     credit.append(creditLink);
     about.append(aboutName, element("p", "", "App name and accent color are set in the local admin panel."), credit);
-    panel.append(...Object.entries({ account: profile, notifications: notificationSettings, privacy, appearance, password: passwordCard, about }).map(([name, card]) => foldCard(name, card)));
+    panel.append(...Object.entries({ account: profile, notifications: notificationSettings, privacy, nearby: nearbyCard(), appearance, password: passwordCard, about }).map(([name, card]) => foldCard(name, card)));
     content.append(sectionHead("Settings"), panel);
   } else if (activeSection === "notifications") {
     content.append(...activityPanel(activity));
@@ -4676,7 +4682,9 @@ function renderApp(): void {
       }
       const noCalls = !groupCallsLeft.length;
       addGroupCallsBefore(Infinity);
-      if (messages.length === 0 && noCalls) timeline.append(element("p", "empty-timeline", needle ? "No loaded messages match. Load earlier messages to search further back." : clearedAt ? "Chat cleared on this device. New messages will appear here." : "This encrypted room is ready for its first message."));
+      const nearby = needle ? [] : nearbyBubbles(room.roomId, currentSession.userId, (id) => blocked(id) ? null : inGroup ? senderName(room, id) : "");
+      timeline.append(...nearby);
+      if (messages.length === 0 && noCalls && !nearby.length) timeline.append(element("p", "empty-timeline", needle ? "No loaded messages match. Load earlier messages to search further back." : clearedAt ? "Chat cleared on this device. New messages will appear here." : "This encrypted room is ready for its first message."));
       content.append(timeline);
       const typers = room.getJoinedMembers().filter((member) => member.typing && !blocked(member.userId) && member.userId !== currentSession!.userId);
       content.append(element("div", "typing-line", typers.length ? `${typers.slice(0, 3).map((member) => senderName(room, member.userId)).join(", ")} ${typers.length === 1 ? "is" : "are"} typing…` : ""));
@@ -4827,6 +4835,7 @@ function renderApp(): void {
         fitComposer(input);
         const mentioned = mentionedIn(body, people);
         try {
+          if (!editId && await sendNearby(client, room.roomId, body)) return;
           await requireKnownIdentities(client, room);
           if (editId) {
             const edited = room.findEventById(editId);
@@ -4855,6 +4864,8 @@ function renderApp(): void {
           const failed = room.getLiveTimeline().getEvents().find((event) => event.status === EventStatus.NOT_SENT && event.getOriginalContent().body === (editId ? `* ${body}` : body));
           // A failed edit has no bubble of its own, so it only goes back to the message box.
           if (failed && editId) client?.cancelPendingEvent(failed);
+          // The server did not answer, so the message goes through nearby phones when they are on.
+          if (failed && !editId && error instanceof ConnectionError && client && await sendNearby(client, room.roomId, body, true).catch(() => false)) { client.cancelPendingEvent(failed); return; }
           const shown = failed && !editId;
           if (!draftTextByRoom.get(room.roomId) && !editingByRoom.has(room.roomId) && !replyToByRoom.has(room.roomId) && !shown) {
             input.value = body;
