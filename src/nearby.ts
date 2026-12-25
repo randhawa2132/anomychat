@@ -24,7 +24,7 @@ const onKey = storageKey("nearby-v1");
 const maxMembers = 40;
 const prepareEveryMs = 30_000;
 
-type Session = { client: MatrixClient; userId: string; changed: () => void; say: (message: string) => void };
+type Session = { client: MatrixClient; userId: string; changed: () => void; say: (message: string) => void; hidden: (userId: string) => boolean };
 let session: Session | null = null;
 let peers = 0;
 let working = true;
@@ -52,6 +52,7 @@ const net = mesh({
 function show(message: EmergencyMessage): void {
   if (!session || !addNearby(message)) return;
   session.changed();
+  if (session.hidden(message.sender)) return;
   if (document.hidden) void Nearby.alert().catch(() => {});
   else session.say("A message came through nearby phones");
 }
@@ -61,9 +62,9 @@ function repost(userId: string): void {
 }
 
 /** Called after signing in or opening the app. */
-export function startNearby(client: MatrixClient, userId: string, changed: () => void, say: (message: string) => void): void {
+export function startNearby(client: MatrixClient, userId: string, changed: () => void, say: (message: string) => void, hidden: (userId: string) => boolean): void {
   if (!nearbyAvailable) return;
-  session = { client, userId, changed, say };
+  session = { client, userId, changed, say, hidden };
   loadNearbyKeys(userId);
   loadNearbyLog(userId).forEach(net.known);
   if (!listening) {

@@ -1064,7 +1064,7 @@ async function connect(session: SavedSession): Promise<void> {
   if (mine !== opening) { next.stopClient(); await store.destroy(); throw new Error("Sign-in was cancelled."); }
   client = next;
   currentSession = session;
-  startNearby(next, session.userId, renderFromSync, setStatus);
+  startNearby(next, session.userId, renderFromSync, setStatus, blocked);
   // Asks the browser not to clear this data when space runs low.
   void navigator.storage?.persist?.().catch(() => {});
   void next.getProfileInfo(session.userId).then((profile) => {
