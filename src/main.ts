@@ -1141,7 +1141,7 @@ async function connect(session: SavedSession): Promise<void> {
   next.on(RoomEvent.Redaction, (redaction) => {
     // Release only the redacted message's attachment.
     const redacted = redaction.event.redacts ?? (redaction.getContent() as { redacts?: unknown }).redacts;
-    if (typeof redacted === "string") { pinnedMedia.delete(redacted); releaseMedia(redacted); loadingPictures.delete(redacted); dropPicture(redacted); }
+    if (typeof redacted === "string") { pinnedMedia.delete(redacted); releaseMedia(redacted); loadingPictures.delete(redacted); dropPicture(redacted); shareSoon(next, renderDetails); }
     renderFromSync();
   });
   // Token revoked (password change, admin reset): back to sign-in.
@@ -1492,6 +1492,7 @@ function newGroup(): void {
       if (picture && named) await sendSecurePicture([result.room_id], picture, "room");
       if (client !== target) return;
       dialog.close();
+      shareSoon(target, renderDetails);
       openRoomFromList(result.room_id);
       setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
     } catch (error) {
@@ -1654,16 +1655,19 @@ function inviteForm(roomId: string): void {
     feedback.textContent = "Sending invitations…";
     const failed: string[] = [];
     let unknown = false;
-    for (const userId of people.picked) {
+    let sent = 0;
+    for (const userId of [...people.picked]) {
       try {
         unknown ||= !await accountKnown(target, userId);
         await target.invite(roomId, userId);
+        people.picked.delete(userId);
+        sent++;
       } catch (error) { failed.push(`${userId}: ${errorMessage(error)}`); }
     }
     if (client !== target) return;
     if (failed.length) { feedback.textContent = `Could not invite ${failed.join("; ")}`; submit.disabled = false; return; }
     dialog.close();
-    setStatus(unknown ? unknownInvite : people.picked.size === 1 ? "Invitation sent" : "Invitations sent");
+    setStatus(unknown ? unknownInvite : sent === 1 ? "Invitation sent" : "Invitations sent");
   });
   dialog.append(form, ...(link ? [link] : []));
   people.search.focus();

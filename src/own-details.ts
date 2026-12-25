@@ -4,7 +4,7 @@
 // the recovery key can read or write it, and the server sees neither names nor picture keys.
 import type { MatrixClient } from "matrix-js-sdk";
 import { key } from "./events.ts";
-import { exportPictures, importPictures } from "./kept-details.ts";
+import { exportPictures, holdsRemoved, importPictures } from "./kept-details.ts";
 import { exportMeta, mergeMeta } from "./private-meta.ts";
 
 export const ownDetailsType = key("own_details");
@@ -72,7 +72,7 @@ export async function shareOwnDetails(client: MatrixClient, changed: () => void)
     const names = mergeMeta(saved?.meta);
     if (importPictures(saved?.pictures) || names) changed();
     const mine = { meta: exportMeta(), pictures: exportPictures() };
-    if (knowsMore(mine, saved)) await client.setAccountData(ownDetailsType as never, await seal(backupKey, JSON.stringify(mine)) as never);
+    if (knowsMore(mine, saved) || holdsRemoved(saved?.pictures)) await client.setAccountData(ownDetailsType as never, await seal(backupKey, JSON.stringify(mine)) as never);
   } catch { /* Tried again when something changes or the app next starts. */ }
   finally {
     running = false;

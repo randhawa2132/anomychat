@@ -5,7 +5,7 @@ const store = new Map();
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
 const { absorbPrivateMeta, answerNameRequest, askForName, exportMeta, isGroup, keepRoomName, loadPrivateMeta, mergeMeta, metaChange, nameMissing, privatePersonName, privateRoomName, roomMetaType, roomTitle, sendRoomMeta } = await import("../src/private-meta.ts");
 const { knowsMore, seal, unseal } = await import("../src/own-details.ts");
-const { exportPictures, forgetKept, importPictures, keepPicture, keptPicture, loadKept } = await import("../src/kept-details.ts");
+const { dropPicture, exportPictures, forgetKept, holdsRemoved, importPictures, keepPicture, keptPicture, loadKept } = await import("../src/kept-details.ts");
 const { memberLine } = await import("../src/activity.ts");
 const { MatrixEvent } = await import("matrix-js-sdk");
 
@@ -129,6 +129,11 @@ test("a group picture read on one device shows on another, with the same checks 
   assert.equal(keptPicture("!other:example.com"), undefined, "a picture is not moved to another room");
   assert.equal(keptPicture("!bad:example.com"), undefined);
   assert.equal(importPictures(shared), false, "nothing newer the second time");
+  assert.equal(holdsRemoved(shared), false);
+  dropPicture("$pic");
+  assert.equal(importPictures(shared), false, "a deleted picture stays deleted");
+  assert.equal(keptPicture(id), undefined);
+  assert.equal(holdsRemoved(shared), true, "and the shared copy is written again without it");
   forgetKept();
 });
 

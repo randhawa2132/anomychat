@@ -7,6 +7,8 @@ import { cleanRefs, sameRefs, type Ref } from "./refs.ts";
 
 const accountData = key("kept_details");
 const pictures = new Map<string, MatrixEvent>();
+// Deleted pictures, so the copy shared between devices cannot bring them back.
+const removed = new Set<string>();
 let readable: ((event: MatrixEvent) => string | null) | null = null;
 let unread: Ref[] = [];
 let stored: Ref[] | null = null;
@@ -18,6 +20,7 @@ export function forgetKept(): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   pictures.clear();
+  removed.clear();
   unread = [];
   stored = null;
 }
@@ -50,7 +53,7 @@ export function importPictures(data: unknown): boolean {
   for (const [slot, item] of Object.entries(data && typeof data === "object" ? data as Record<string, Partial<SharedPicture> | null> : {})) {
     const old = pictures.get(slot);
     if (!readable || !item || typeof item.room !== "string" || typeof item.id !== "string" || !item.id.startsWith("$") || typeof item.sender !== "string" || typeof item.ts !== "number" || !item.content || typeof item.content !== "object") continue;
-    if (old && !old.isRedacted() && old.getTs() >= item.ts) continue;
+    if (removed.has(item.id) || old && !old.isRedacted() && old.getTs() >= item.ts) continue;
     const event = new MatrixEvent({ type: "m.room.message", content: item.content, sender: item.sender, room_id: item.room, event_id: item.id, origin_server_ts: item.ts });
     // It was read from an encrypted message on the other device, and is treated as one here.
     event.makeEncrypted("m.room.encrypted", {}, "", "");
@@ -61,7 +64,11 @@ export function importPictures(data: unknown): boolean {
   return found;
 }
 
+/** True when the shared copy still holds a picture that was deleted. */
+export const holdsRemoved = (shared: Record<string, unknown> | undefined): boolean => Object.values(shared ?? {}).some((item) => removed.has((item as SharedPicture | null)?.id ?? ""));
+
 export function dropPicture(eventId: string): void {
+  removed.add(eventId);
   for (const [slot, event] of pictures) if (event.getId() === eventId) pictures.delete(slot);
   unread = unread.filter(([, id]) => id !== eventId);
 }
