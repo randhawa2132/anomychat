@@ -132,9 +132,18 @@ export async function disableWebPush(client: MatrixClient, userId: string): Prom
   if (failure) throw failure;
 }
 
-/** Tells the alert server that blocked people or timed mutes changed. */
+let latestPreferences = 0;
+/** Tells the alert server that blocked people or timed mutes changed, and keeps trying until it knows. */
 export async function alertPreferencesChanged(client: MatrixClient): Promise<void> {
-  await fetch(new URL("/_push/v1/preferences", client.getHomeserverUrl()), { method: "POST", headers: { Authorization: `Bearer ${client.getAccessToken()}` } }).catch(() => {});
+  const mine = ++latestPreferences;
+  for (let wait = 2000; mine === latestPreferences && client.clientRunning; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      const response = await fetch(new URL("/_push/v1/preferences", client.getHomeserverUrl()), { method: "POST", headers: { Authorization: `Bearer ${client.getAccessToken()}` } });
+      // 404: this server has no such alert service.
+      if (response.ok || [401, 404].includes(response.status)) return;
+    } catch { /* No connection; try again. */ }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
 }
 
 /** `shared` lists rooms that show invited people already know the caller. */

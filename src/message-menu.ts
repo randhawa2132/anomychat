@@ -8,6 +8,12 @@ export type MenuReaction = { key: string; mine: boolean; run: () => void };
 const holdMs = 450;
 const swipeToReply = 56;
 
+let touched: HTMLElement | null = null;
+let released: () => void = () => {};
+/** Redrawing the chat now would lose the touch. */
+export function touchingMessage(): boolean { return touched?.isConnected === true; }
+export function onMessageReleased(run: () => void): void { released = run; }
+
 export function openMessageMenu(anchor: HTMLElement, reactions: MenuReaction[], items: MenuItem[]): void {
   if (document.querySelector(".message-menu")) return;
   const menu = document.createElement("dialog");
@@ -55,6 +61,7 @@ export function addMessageGestures(bubble: HTMLElement, openMenu: () => void, re
     distance = 0;
     bubble.classList.remove("swiping", "swiped");
     bubble.style.transform = "";
+    if (touched === bubble) { touched = null; released(); }
   };
   bubble.addEventListener("contextmenu", (event) => {
     if ((event.target as Element).closest("a, input, audio") && !start) return;
@@ -65,6 +72,7 @@ export function addMessageGestures(bubble: HTMLElement, openMenu: () => void, re
   bubble.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "mouse" || !event.isPrimary || (event.target as Element).closest("input, audio")) return;
     start = { x: event.clientX, y: event.clientY };
+    touched = bubble;
     hold = setTimeout(() => { reset(); openMenu(); }, holdMs);
   });
   bubble.addEventListener("pointermove", (event) => {

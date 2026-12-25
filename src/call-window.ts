@@ -2,7 +2,9 @@
 import { icon } from "./icons.ts";
 
 export function smallCallShown(): void {
-  document.body.classList.toggle("has-small-call", Boolean(document.querySelector(".call-dialog.small[open]")));
+  const count = document.querySelectorAll(".call-dialog.small[open]").length;
+  document.body.classList.toggle("has-small-call", count > 0);
+  document.body.classList.toggle("has-two-small-calls", count > 1);
 }
 
 /** Shows the call over everything again. Its close event checks `open`, so the call goes on. */

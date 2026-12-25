@@ -56,21 +56,14 @@ self.addEventListener("notificationclick", (event) => {
 });
 
 // The website's own files, so it still opens without a connection. Chats and accounts never go in here.
+// The page itself is only saved by the app, once every file it needs is here (see keepSiteOffline).
 const shell = "anomychat-shell";
 const isShell = (path) => path === "/" || /^\/(assets|icons)\/[\w.-]+$/.test(path) || /^\/[\w-]+\.(json|png|webmanifest)$/.test(path);
 async function newestFirst(request, path) {
   const cache = await caches.open(shell);
   try {
     const response = await fetch(request);
-    if (response.ok && !response.redirected) {
-      await cache.put(path, response.clone());
-      if (path === "/") {
-        // Files of older versions are no longer needed.
-        const page = await response.clone().text();
-        const entry = /assets\/index-[\w-]+\.js/.exec(page)?.[0];
-        if (entry && !(await cache.match(`/${entry}`))) for (const old of await cache.keys()) if (new URL(old.url).pathname.startsWith("/assets/")) await cache.delete(old);
-      }
-    }
+    if (path !== "/" && response.ok && !response.redirected) await cache.put(path, response.clone());
     return response;
   } catch (error) {
     const saved = await cache.match(path);

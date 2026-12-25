@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 
 const store = new Map();
 globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
-const { absorbPrivateMeta, loadPrivateMeta, privatePersonName, privateRoomName, privateTopic, roomMetaType, sendRoomMeta } = await import("../src/private-meta.ts");
+const { absorbPrivateMeta, loadPrivateMeta, metaRefs, ownNameSaved, privatePersonName, privateRoomName, privateTopic, roomMetaType, sendRoomMeta } = await import("../src/private-meta.ts");
 
 const id = "!room:example.com";
 const room = { roomId: id, currentState: { maySendStateEvent: (_type, sender) => sender !== "@mallory:example.com" } };
 const event = (sender, ts, content, { type = roomMetaType, encrypted = true } = {}) => ({
-  getType: () => type, getRoomId: () => id, getTs: () => ts, getSender: () => sender, isEncrypted: () => encrypted,
+  getId: () => `$${sender}-${ts}`, getType: () => type, getRoomId: () => id, getTs: () => ts, getSender: () => sender, isEncrypted: () => encrypted,
   getOriginalContent: () => content, isDecryptionFailure: () => false, isRedacted: () => false,
 });
 const absorb = (...args) => absorbPrivateMeta(event(...args), room);
@@ -60,4 +60,15 @@ test("keeps names saved in the first cache format", () => {
 
 test("never sends names to an unencrypted room", async () => {
   await assert.rejects(sendRoomMeta({ getUserId: () => "@me:example.com" }, { ...room, hasEncryptionStateEvent: () => false }, { name: "Secret" }));
+});
+
+test("remembers which message each name came from, for names saved before too", () => {
+  store.set("anomychat-private-meta-v2:@me9:example.com", JSON.stringify({ rooms: { [id]: { name: { value: "Den", ts: 50 } } }, people: { "@me9:example.com": { value: "Me", ts: 60 } } }));
+  loadPrivateMeta("@me9:example.com");
+  assert.equal(ownNameSaved(), "unsent");
+  assert.deepEqual(metaRefs(), []);
+  absorb("@a:example.com", 50, { name: "Den" });
+  absorb("@me9:example.com", 55, { members: { "@me9:example.com": "Me" } });
+  assert.equal(ownNameSaved(), "sent");
+  assert.deepEqual(metaRefs().map(([, event]) => event), ["$@a:example.com-50", "$@me9:example.com-55"]);
 });

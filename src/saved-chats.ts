@@ -32,10 +32,40 @@ export function dropSavedRoom(store: IndexedDBStore, roomId: string): void {
 export function savedChats(prefix: string, gone: Gone): IndexedDBStore {
   const store = new IndexedDBStore({ indexedDB: window.indexedDB, dbName: `${prefix}-chats` });
   const save = store.save.bind(store);
+  const saved = () => (store as unknown as { backend: { syncAccumulator?: Saved & { nextBatch?: string } } }).backend.syncAccumulator;
+  let savedAt = 0;
+  let savedUpTo: string | undefined;
+  let later: ReturnType<typeof setTimeout> | undefined;
+  // Asked after every sync. The library itself would wait five minutes, and a phone may close the app sooner.
+  store.wantsSave = () => {
+    if (saved()?.nextBatch === savedUpTo) return false;
+    const wait = savedAt + 10_000 - Date.now();
+    if (wait <= 0) return true;
+    later ??= setTimeout(() => { later = undefined; void store.save(); }, wait);
+    return false;
+  };
   store.save = async (force) => {
     if (!force && !store.wantsSave()) return;
-    emptyGone((store as unknown as { backend: { syncAccumulator?: Saved } }).backend.syncAccumulator, gone);
+    clearTimeout(later);
+    later = undefined;
+    savedAt = Date.now();
+    const upTo = saved()?.nextBatch;
+    emptyGone(saved(), gone);
     await save(true);
+    savedUpTo = upTo;
   };
   return store;
+}
+
+let patched = false;
+/** For rooms joined in the last day, the library checks the inviter's keys before it starts, and fails without a connection. This lets it start at once. */
+export async function startWithoutWaiting(): Promise<void> {
+  if (patched) return;
+  const { RustCrypto } = await import("matrix-js-sdk/lib/rust-crypto/rust-crypto");
+  const check = RustCrypto.prototype.maybeAcceptKeyBundle;
+  RustCrypto.prototype.maybeAcceptKeyBundle = function (roomId, inviter) {
+    const done = check.call(this, roomId, inviter).catch(() => false);
+    return Promise.race([done, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000))]);
+  };
+  patched = true;
 }

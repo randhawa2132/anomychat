@@ -603,10 +603,12 @@ const server = createServer(async (request, response) => {
       const encoded = encodeURIComponent(body.userId);
       // Files first: afterwards a retry would be refused because the account is gone.
       if (body.files === true) {
-        for (let round = 0; round < 100; round++) {
+        let left = true;
+        for (let round = 0; round < 100 && left; round++) {
           const { deleted_media: deleted = [] } = await matrix(`/_synapse/admin/v1/users/${encoded}/media?limit=100`, session.token, "DELETE");
-          if (deleted.length < 100) break;
+          left = deleted.length >= 100;
         }
+        if (left) throw new RequestError(409, "This person has very many files. The first part is deleted, and the account still exists. Press Delete again to continue.");
       }
       await matrix(`/_synapse/admin/v1/deactivate/${encoded}`, session.token, "POST", { erase: true });
       for (const item of passwordRequests) if (item.userId === body.userId && item.state === "pending") item.state = "dismissed";
@@ -624,7 +626,8 @@ const server = createServer(async (request, response) => {
       let status = "active";
       for (let round = 0; round < 40 && !["complete", "failed"].includes(status); round++) {
         await new Promise((resolve) => setTimeout(resolve, 500));
-        ({ status } = await matrix(`/_synapse/admin/v2/rooms/delete_status/${encodeURIComponent(id)}`, session.token));
+        // The deletion goes on even if asking about it fails.
+        ({ status } = await matrix(`/_synapse/admin/v2/rooms/delete_status/${encodeURIComponent(id)}`, session.token).catch(() => ({ status })));
       }
       if (status === "failed") throw new RequestError(502, "The server could not finish deleting this room. Try again.");
       return reply(response, 200, { ok: true, finished: status === "complete" });

@@ -10,6 +10,7 @@ test("an invite link carries the room after the #", () => {
   const link = joinLink("https://chat.example.com", "!abc:example.com", "Book & club #1");
   assert.equal(new URL(link).search, "");
   assert.deepEqual(readJoinLink(link), { roomId: "!abc:example.com", name: "Book & club #1" });
+  assert.equal(readJoinLink(`  ${link} `).roomId, "!abc:example.com");
   for (const bad of ["bob", "https://x.y/#join=abc", "https://x.y/#join=!a/../b", "#name=x"]) assert.equal(readJoinLink(bad), null);
 });
 

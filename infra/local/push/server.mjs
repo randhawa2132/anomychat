@@ -54,6 +54,15 @@ function write(path, value) {
 const save = () => write(statePath, () => subscriptions);
 const blocks = (owner, person) => preferences.get(owner)?.blocked.includes(person) === true;
 const mutedNow = (owner, roomId) => (preferences.get(owner)?.muted[roomId] || 0) > Date.now();
+// One at a time for each account, so an older read never replaces a newer one.
+const refreshing = new Map();
+function inOrder(owner, run) {
+  const next = (refreshing.get(owner) || Promise.resolve()).catch(() => {}).then(run);
+  refreshing.set(owner, next);
+  const done = () => { if (refreshing.get(owner) === next) refreshing.delete(owner); };
+  next.then(done, done);
+  return next;
+}
 async function accountData(request, owner, type) {
   const result = await fetch(`${synapseUrl}/_matrix/client/v3/user/${encodeURIComponent(owner)}/account_data/${type}`, { headers: { Authorization: request.headers.authorization }, signal: AbortSignal.timeout(5000) });
   if (result.status === 404) return {};
@@ -223,8 +232,10 @@ const server = createServer(async (request, response) => {
       const owner = await userId(request);
       if (!owner) return json(response, 401, { error: "Sign in to manage push alerts" });
       if (!preferenceChanges(owner)) return json(response, 429, { error: "Too many alert changes. Try again in a few minutes" });
-      const next = cleanPreferences(await accountData(request, owner, "m.ignored_user_list"), await accountData(request, owner, "org.anomychat.mutes"));
-      if (next.blocked.length || Object.keys(next.muted).length) preferences.set(owner, next); else preferences.delete(owner);
+      await inOrder(owner, async () => {
+        const next = cleanPreferences(await accountData(request, owner, "m.ignored_user_list"), await accountData(request, owner, "org.anomychat.mutes"));
+        if (next.blocked.length || Object.keys(next.muted).length) preferences.set(owner, next); else preferences.delete(owner);
+      });
       await write(preferencesPath, () => Object.fromEntries(preferences));
       return json(response, 200, { ok: true });
     }

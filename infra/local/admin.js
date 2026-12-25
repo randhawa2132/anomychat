@@ -67,7 +67,7 @@ const roomName = (room) => {
   if (room.name) return room.name;
   const people = (room.people || []).slice(0, 4).map((id) => personName(users.find((user) => user.name === id) || { name: id }));
   const more = (room.joined_members || 0) - people.length;
-  return people.length ? `${people.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : "Empty room";
+  return people.length ? `${people.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : room.joined_members ? `Private room (${room.joined_members} ${room.joined_members === 1 ? "member" : "members"})` : "Empty room";
 };
 
 /** Asks before something serious. With a word, it has to be typed. Resolves to null when cancelled. */
@@ -201,8 +201,8 @@ async function openRoom(room) {
   const { members } = await api(`/api/room-details?id=${encodeURIComponent(room.room_id)}`);
   const actions = make("div", "actions");
   actions.append(button("Delete room", "warn", async () => {
-    const typed = room.name?.trim() || "delete";
-    if (!await ask({ title: `Delete ${roomName(room)}?`, text: "This cannot be undone. Everyone is removed and all its messages are erased from the server.", action: "Delete room", word: typed })) return;
+    const typed = room.name?.trim() || room.room_id.slice(1, 7);
+    if (!await ask({ title: `Delete ${roomName(room)}?`, text: `This cannot be undone. Everyone is removed and all its messages are erased from the server.\n\nRoom ID: ${room.room_id}`, action: "Delete room", word: typed })) return;
     const result = await api("/api/delete-room", { roomId: room.room_id });
     $("details").close();
     notice(result.finished ? `${roomName(room)} is deleted.` : `${roomName(room)} is still being deleted. Large rooms take a few minutes.`);

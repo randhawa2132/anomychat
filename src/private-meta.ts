@@ -3,13 +3,15 @@
 import type { MatrixClient, MatrixEvent, Room } from "matrix-js-sdk";
 import { key, localName, storageKey } from "./events.ts";
 import { requireKnownIdentities } from "./identity.ts";
+import type { Ref } from "./refs.ts";
 
 export const roomMetaType = key("room_meta");
 const roomMetaName = "room_meta";
 const maxEntries = 1000;
 const maxClockSkewMs = 60 * 60 * 1000;
 
-type Named = { value: string; ts: number };
+/** `ref` is the message it came from. */
+type Named = { value: string; ts: number; ref?: Ref };
 type RoomMeta = { name?: Named; topic?: Named };
 type Cache = { rooms: Record<string, RoomMeta>; people: Record<string, Named> };
 
@@ -81,21 +83,37 @@ export function absorbPrivateMeta(event: MatrixEvent, room: Room | null | undefi
   if (!roomId || !sender || room?.roomId !== roomId || ts > Date.now() + maxClockSkewMs) return false;
   const content = event.getOriginalContent() as { name?: unknown; topic?: unknown; members?: Record<string, unknown> };
   let changed = false;
+  let located = false;
+  const eventId = event.getId() ?? "";
+  const ref: Ref | undefined = eventId.startsWith("$") ? [roomId, eventId] : undefined;
+  // Entries saved by older versions, or before sending, do not know their message yet.
+  const locate = (entry: Named | undefined, value: string | undefined) => { if (ref && entry && !entry.ref && entry.value === value) { entry.ref = ref; located = true; } };
   for (const [field, stateType, max] of [["name", "m.room.name", 120], ["topic", "m.room.topic", 300]] as const) {
     const value = text(content[field], max);
+    locate(cache.rooms[roomId]?.[field], value);
     if (!value || (cache.rooms[roomId]?.[field]?.ts ?? -1) >= ts || !room.currentState.maySendStateEvent(stateType, sender)) continue;
-    cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts } };
+    cache.rooms[roomId] = { ...cache.rooms[roomId], [field]: { value, ts, ref } };
     changed = true;
   }
   // People can only name themselves.
   const members = content.members;
   const ownName = members && typeof members === "object" && Object.hasOwn(members, sender) ? text(members[sender], 80) : undefined;
+  locate(cache.people[sender], ownName);
   if (ownName && (cache.people[sender]?.ts ?? -1) < ts) {
-    cache.people[sender] = { value: ownName, ts };
+    cache.people[sender] = { value: ownName, ts, ref };
     changed = true;
   }
-  if (changed) save();
+  if (changed || located) save();
   return changed;
+}
+
+export function metaRefs(): Ref[] {
+  return [...Object.values(cache.rooms).flatMap((room) => [room.name, room.topic]), ...Object.values(cache.people)].flatMap((entry) => entry?.ref ? [entry.ref] : []);
+}
+
+export function ownNameSaved(): "none" | "unsent" | "sent" {
+  const entry = owner ? cache.people[owner] : undefined;
+  return !entry ? "none" : entry.ref ? "sent" : "unsent";
 }
 
 export function privateRoomName(roomId: string): string | undefined {

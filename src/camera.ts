@@ -28,14 +28,27 @@ async function cameras(): Promise<MediaDeviceInfo[]> {
   return (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === "videoinput" && device.deviceId);
 }
 
-/** Switches between the front and back camera during a call. */
-async function flipCamera(client: MatrixClient, stream: MediaStream | undefined): Promise<void> {
+type Handler = { getMediaStreamPromise?: Promise<MediaStream> };
+
+/** Switches between the front and back camera during a call. If that fails, `restore` gets fresh sound and picture for the call. */
+async function flipCamera(client: MatrixClient, stream: MediaStream | undefined, usable: () => boolean, restore: (stream: MediaStream) => Promise<void>): Promise<void> {
   const track = stream?.getVideoTracks()[0];
-  if (!track) throw new Error("the camera is off");
+  if (!stream || !track) throw new Error("the camera is off");
   const settings = track.getSettings();
   const next = nextCamera(await cameras(), settings.deviceId, shownAsMirror(settings.facingMode, track.label));
   if (!next) throw new Error("no other camera was found");
-  await client.getMediaHandler().setVideoInput(next.deviceId);
+  // The call may have ended meanwhile.
+  if (!usable()) return;
+  const media = client.getMediaHandler();
+  const microphone = stream.getAudioTracks()[0]?.getSettings().deviceId ?? "";
+  try { await media.setVideoInput(next.deviceId); }
+  catch (error) {
+    // The library has already stopped the old microphone and camera, and would repeat this failure for every later request.
+    (media as unknown as Handler).getMediaStreamPromise = undefined;
+    media.restoreMediaSettings(microphone, settings.deviceId ?? "");
+    if (usable()) await restore(await media.getUserMediaStream(true, true));
+    throw error;
+  }
 }
 
 /** The next call starts with the usual camera again. */
@@ -44,14 +57,14 @@ export function resetCamera(client: MatrixClient | null | undefined): void {
 }
 
 /** Wires up the flip button. The returned function shows it when there is a camera to flip. */
-export function flipButton(button: HTMLButtonElement, client: () => MatrixClient | null, stream: () => MediaStream | undefined, usable: () => boolean, done: (error?: Error) => void): () => void {
+export function flipButton(button: HTMLButtonElement, client: () => MatrixClient | null, stream: () => MediaStream | undefined, usable: () => boolean, restore: (stream: MediaStream) => Promise<void>, done: (error?: Error) => void): () => void {
   button.classList.add("call-flip");
   button.hidden = true;
   button.addEventListener("click", async () => {
     const target = client();
     if (!target || !usable()) return;
     button.disabled = true;
-    try { await flipCamera(target, stream()); done(); }
+    try { await flipCamera(target, stream(), usable, restore); done(); }
     catch (error) { done(error as Error); }
     finally { button.disabled = false; }
   });
