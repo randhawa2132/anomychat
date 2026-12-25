@@ -1,6 +1,6 @@
 # AnomyChat on iPhone
 
-We don't make an app for iPhone or iPad, and we don't plan to. Android is where our work goes. The website works well on an iPhone, and it takes a minute to set up.
+We don't make an app for iPhone or iPad, and we don't plan to. Android is where our work goes. You can use the website instead, and it takes a minute to set up.
 
 ## Website on the Home Screen
 
