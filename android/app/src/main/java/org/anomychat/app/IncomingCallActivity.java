@@ -124,7 +124,7 @@ public class IncomingCallActivity extends Activity {
     }
 
     private void decline() {
-        Alerts.decline(this, room);
+        Alerts.decline(this, room, getIntent().getStringExtra("ring"), () -> {});
         close();
     }
 

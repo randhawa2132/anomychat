@@ -10,6 +10,6 @@ public class DeclineReceiver extends BroadcastReceiver {
         String room = intent.getStringExtra("room");
         if (room == null) return;
         PendingResult waiting = goAsync();
-        Alerts.decline(context, room, waiting::finish);
+        Alerts.decline(context, room, intent.getStringExtra("ring"), waiting::finish);
     }
 }

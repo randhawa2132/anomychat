@@ -2669,7 +2669,7 @@ async function startCall(roomId: string, video: boolean): Promise<void> {
   let ringing: Promise<string> | null = null;
   const watch = setInterval(async () => {
     if (call.state !== CallState.InviteSent || !ringing) return;
-    if (await ringDeclined(target, roomId) && call.state === CallState.InviteSent) { turnedDown.add(call); call.hangup(CallErrorCode.UserHangup, false); }
+    if (await ringDeclined(target, roomId, await ringing) && call.state === CallState.InviteSent) { turnedDown.add(call); call.hangup(CallErrorCode.UserHangup, false); }
   }, 3000);
   call.on(sdk.CallEvent.State, (state) => {
     if ([CallState.Connecting, CallState.Connected, CallState.Ended].includes(state)) clearInterval(watch);
@@ -3503,7 +3503,7 @@ function showCallInvite(room: Room, wanted = false): void {
   if (!target || !inviterId || blocked(inviterId) || groupRing || openCalls().length) return;
   // Only people from a small shared room can make this ring; others show as a normal invitation.
   if (!callContacts().some((person) => person.userId === inviterId && person.rings) || (!wanted && !mayRing(room.roomId))) return;
-  const dialog = recoveryDialog(`${senderName(room, inviterId)} is calling`, false);
+  const dialog = recoveryDialog(`${senderName(room, inviterId)} is calling`, false, true);
   dialog.classList.add("group-ring");
   const feedback = element("p", "", `Group call · started by ${inviterId}`);
   dialog.append(feedback);
@@ -3540,9 +3540,10 @@ function showCallInvite(room: Room, wanted = false): void {
   let joining = false;
   const ring = async () => { if (!joining && await ringsHere() && dialog.open && !joining && ringtoneEnabled()) void startRingtone(); };
   document.addEventListener("visibilitychange", ring);
-  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
+  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; updateCallOnly(joining ? 5000 : 0); });
   groupRing = { roomId: room.roomId, refresh: () => {}, close: () => dialog.close() };
   ring();
+  updateCallOnly();
 }
 
 function roomCalls(room: Room, since = 0): CallRecord[] {
@@ -5240,8 +5241,9 @@ function updateCallOnly(wait = 0): void {
   if (!isCallOnly()) return;
   clearTimeout(callOnlyTimer);
   const showing = () => openCalls().length > 0 || inGroupCall() || groupRing !== null;
+  const waiting = () => Boolean(wantedCall || pendingAlertAlias || pendingAlertRoom);
   if (showing()) showCallOnly(true);
-  else if (!wantedCall && !pendingAlertAlias && !pendingAlertRoom) callOnlyTimer = setTimeout(() => { if (!showing()) showCallOnly(false); }, wait);
+  else if (!waiting()) callOnlyTimer = setTimeout(() => { if (!showing() && !waiting()) showCallOnly(false); }, wait);
 }
 let shrinkAfterUnlock = false;
 onShrink(() => {

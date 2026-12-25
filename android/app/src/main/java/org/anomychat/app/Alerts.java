@@ -134,17 +134,17 @@ final class Alerts {
         return new String[] { person, place.equals(person) ? "" : place };
     }
 
-    static void showCall(Context context, String room, String caller, boolean video) {
+    static void showCall(Context context, String room, String caller, boolean video, String ring) {
         String[] names = callNames(context, room, caller);
         String name = names[0];
         String title = video ? "Incoming video call" : "Incoming voice call";
         Intent screen = new Intent(context, IncomingCallActivity.class)
-            .putExtra("room", room).putExtra("caller", caller).putExtra("video", video).putExtra("until", System.currentTimeMillis() + RING_MS)
+            .putExtra("room", room).putExtra("caller", caller).putExtra("video", video).putExtra("ring", ring).putExtra("until", System.currentTimeMillis() + RING_MS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent fullScreen = PendingIntent.getActivity(context, ("screen" + room).hashCode(), screen, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         // Through the ringing screen, because Android lets only that one open on a locked phone.
         PendingIntent answer = PendingIntent.getActivity(context, ("answer" + room).hashCode(), new Intent(screen).setAction(ANSWER), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent decline = PendingIntent.getBroadcast(context, room.hashCode(), new Intent(context, DeclineReceiver.class).setAction(DECLINE).putExtra("room", room), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent decline = PendingIntent.getBroadcast(context, room.hashCode(), new Intent(context, DeclineReceiver.class).setAction(DECLINE).putExtra("room", room).putExtra("ring", ring), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Person person = new Person.Builder().setName(name.isEmpty() ? context.getString(R.string.app_name) : name).setImportant(true).build();
         Notification call = builder(context, "calls", title, names[1].isEmpty() ? title : title + " · " + names[1])
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -216,7 +216,7 @@ final class Alerts {
         if (IncomingCallActivity.wasLeft(data.getLong("until"))) return;
         app.startActivity(new Intent(app, IncomingCallActivity.class)
             .putExtra("room", data.getString("room")).putExtra("caller", data.getString("caller"))
-            .putExtra("video", data.getBoolean("video")).putExtra("until", data.getLong("until")));
+            .putExtra("video", data.getBoolean("video")).putExtra("ring", data.getString("ring")).putExtra("until", data.getLong("until")));
     }
 
     static void showMissed(Context context, String room, String caller) {
@@ -238,15 +238,13 @@ final class Alerts {
         IncomingCallActivity.close(room);
     }
 
-    static void decline(Context context, String room) { decline(context, room, () -> {}); }
-
     /** Tells the caller through the server too, because the chat app may not be running. */
-    static void decline(Context context, String room, Runnable done) {
+    static void decline(Context context, String room, String ring, Runnable done) {
         stopCall(context, room);
         AlertsPlugin.decline(room);
         SharedPreferences saved = prefs(context);
         String server = saved.getString("server", ""), pushKey = saved.getString("pushKey", ""), token = saved.getString("token", "");
-        if (!server.startsWith("https://") || pushKey.isEmpty()) { done.run(); return; }
+        if (!server.startsWith("https://") || pushKey.isEmpty() || ring == null) { done.run(); return; }
         new Thread(() -> {
             HttpURLConnection request = null;
             try {
@@ -255,7 +253,7 @@ final class Alerts {
                 request.setReadTimeout(4000);
                 request.setDoOutput(true);
                 request.setRequestProperty("Content-Type", "application/json");
-                request.getOutputStream().write(new JSONObject().put("pushKey", pushKey).put("token", token).put("room", room).toString().getBytes(StandardCharsets.UTF_8));
+                request.getOutputStream().write(new JSONObject().put("pushKey", pushKey).put("token", token).put("room", room).put("ring", ring).toString().getBytes(StandardCharsets.UTF_8));
                 request.getResponseCode();
             } catch (IOException | JSONException error) { /* The caller stops by itself when nobody answers. */ }
             finally {
