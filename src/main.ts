@@ -16,7 +16,7 @@ import { notConnected, callLog, dayName, groupCallLog, groupCalls, timeAgo, unre
 import { callControl, icon, updateCallControl, withIcon, type IconName } from "./icons";
 import { syncFetch, syncNow } from "./wake";
 import { flipButton, mirrorOwn, noPlaceholder, resetCamera } from "./camera";
-import { canShrink, openCallWindow, smallCallShown } from "./call-window";
+import { canShrink, onShrink, openCallWindow, shrink, smallCallShown } from "./call-window";
 import { joinLink, readJoinLink, type JoinLink } from "./join-link";
 import { memberId } from "./member-id";
 import { dropSavedRoom, savedChats, savedChatsName, startWithoutWaiting } from "./saved-chats";
@@ -39,8 +39,8 @@ import { bothKeys, flag, key as customKey, localName, migrateStorage, storageKey
 import { linkParts } from "./links";
 import { addPending, dropPending, duePending } from "./expiry";
 import { decryptMedia, encryptMedia, mediaProof, sameOriginMediaUrl, type EncryptedMedia } from "./media";
-import { alertPreferencesChanged, disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
-import { showNativeCall, clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging } from "./native-notifications";
+import { alertPreferencesChanged, disableWebPush, enableWebPush, forgetDeviceAlerts, refreshWebPush, ringDeclined, ringRoom, sendWebPushTest, unsubscribeLocalWebPush, webPushAvailable, webPushEnabled } from "./notifications";
+import { showNativeCall, clearNativeAlerts, disableNativePush, enableNativePush, fullScreenCallsBlocked, nativePushAvailable, nativePushEnabled, onNativeAlertAction, openFullScreenSettings, roomForAlias, saveAlertNames, sendNativePushTest, setNativePushOptOut, startNativePush, stopNativeRinging, takeOverRinging, onCallOnly, isCallOnly, showCallOnly, unlockChats } from "./native-notifications";
 import { changeMatrixPassword } from "./password";
 import { absorbPrivateMeta, clearPrivateMeta, keepRoomName, loadPrivateMeta, migratePlaintextMeta, ownNameSaved, privatePersonName, privateTopic, roomTitle, sendOwnName, sendRoomMeta, skipMetaMigration, waitForEncryptedRoom, welcomeNewMember } from "./private-meta";
 import { primeRingtone, ringtoneEnabled, setRingtoneEnabled, startRingtone, stopRingtone } from "./ringtone";
@@ -194,7 +194,7 @@ function scheduleAlertNames(): void {
       const room = client.getRoom(id);
       if (room && room.getJoinedMemberCount() <= maxGroupCallSize) for (const member of room.getJoinedMembers()) if (member.userId !== userId && people.size < 300) people.set(member.userId, senderName(room, member.userId));
     }
-    void saveAlertNames(userId, [...rooms, ...[...people].map(([id, name]) => ({ id, name }))]).catch(() => {});
+    void saveAlertNames(userId, currentSession!.baseUrl, [...rooms, ...[...people].map(([id, name]) => ({ id, name }))]).catch(() => {});
   }, 3000);
 }
 let displayNameDraft: string | null = null;
@@ -1177,7 +1177,7 @@ async function connect(session: SavedSession): Promise<void> {
     }
     showCall(call, true);
     const declined = declinedAlert;
-    if (declined && Date.now() - declined.at < 60_000) void roomForAlias(session.userId, [call.roomId], declined.alias).then((roomId) => { if (roomId && ringingCall?.call === call) ringingCall.decline(); });
+    if (declined && (callStarts.get(call.callId) ?? 0) <= declined.at) void roomForAlias(session.userId, [call.roomId], declined.alias).then((roomId) => { if (roomId && ringingCall?.call === call) ringingCall.decline(); });
     if (document.hidden && !webPushEnabled(session.userId) && localStorage.getItem(notificationsKey) === "on" && "Notification" in window && Notification.permission === "granted") {
       new Notification(brandName, { body: "Incoming call — open the app to answer", tag: call.roomId });
     }
@@ -1192,11 +1192,11 @@ async function connect(session: SavedSession): Promise<void> {
   void offerFullScreenCalls();
 }
 
-/** Without this Android permission a locked phone rings but does not show who is calling. Asked once; Settings keeps the button. */
+/** Without this Android permission a locked phone rings but does not show who is calling. Asked at most once a week; Settings keeps the button. */
 async function offerFullScreenCalls(): Promise<void> {
   const asked = storageKey("full-screen-asked-v1");
-  if (!nativePushAvailable() || localStorage.getItem(asked) || !await fullScreenCallsBlocked().catch(() => false) || document.querySelector("dialog[open]")) return;
-  localStorage.setItem(asked, "yes");
+  if (!nativePushAvailable() || Date.now() - (Number(localStorage.getItem(asked)) || 0) < 7 * 86_400_000 || !await fullScreenCallsBlocked().catch(() => false) || document.querySelector("dialog[open]")) return;
+  localStorage.setItem(asked, String(Date.now()));
   if (await confirmAction("Show calls on the lock screen?", "Android needs your permission to show who is calling while the phone is locked. Turn on the switch for AnomyChat on the next screen.", "Continue")) void openFullScreenSettings();
 }
 
@@ -1277,6 +1277,7 @@ function guardCallEvents(target: MatrixClient): void {
       if (group?.room.getMember(event.getSender() || "")?.membership !== "join") return;
     }
     if (roomId && event.getType() === "m.call.invite" && (target.getRoom(roomId)?.getJoinedMemberCount() !== 2 || await callIsOver(target, event, Date.now() - startedAt < 30000))) return;
+    if (roomId && event.getType() === "m.call.invite") callStarts.set(event.getContent().call_id, Date.now() - event.getLocalAge());
     await handle(event);
   };
 }
@@ -1328,7 +1329,7 @@ async function refreshRecoveryState(target: MatrixClient): Promise<void> {
   }
 }
 
-function recoveryDialog(title: string, closeable = true): HTMLDialogElement {
+function recoveryDialog(title: string, closeable = true, call = false): HTMLDialogElement {
   const dialog = element("dialog", "recovery-dialog");
   const heading = element("h2", "", title);
   if (closeable) {
@@ -1343,7 +1344,8 @@ function recoveryDialog(title: string, closeable = true): HTMLDialogElement {
   } else dialog.append(heading);
   dialog.addEventListener("close", () => { if (!dialog.open) dialog.remove(); });
   document.body.append(dialog);
-  dialog.showModal();
+  // While only a call may show, another window must not block its buttons.
+  if (call || !isCallOnly()) dialog.showModal(); else dialog.show();
   return dialog;
 }
 
@@ -2212,6 +2214,11 @@ function showMessageInfo(room: Room, event: MatrixEvent): void {
   dialog.append(element("p", "muted", "Delivery to an individual device cannot be confirmed by this room. A read receipt appears when a member sends one."));
 }
 
+/** A phone refuses the microphone while the app is not on screen, for example just before it opens. */
+async function visibleSoon(): Promise<void> {
+  for (const end = Date.now() + 15_000; document.hidden && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
 function microphoneProblem(error: unknown): string {
   const reason = String(error);
   if (/NotFound/.test(reason)) return "No microphone found. Connect one, then call again.";
@@ -2220,15 +2227,18 @@ function microphoneProblem(error: unknown): string {
 }
 
 /** While hidden, the phone's own alert rings. Once the app shows the call, it takes over. */
-function ringsHere(): boolean {
-  if (document.hidden) return !nativePushEnabled(currentSession?.userId || "");
-  stopNativeRinging();
-  return true;
+async function ringsHere(): Promise<boolean> {
+  return document.hidden ? !nativePushEnabled(currentSession?.userId || "") : takeOverRinging();
 }
+
+/** Calls declined on a phone where the app was not running. */
+const turnedDown = new WeakSet<sdk.MatrixCall>();
+/** When each ringing call started, so an answer or decline is never used for a later call. */
+const callStarts = new Map<string, number>();
 
 function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: boolean): void {
   const video = requestedVideo ?? call.type === "video";
-  const dialog = recoveryDialog(`${incoming ? "Incoming" : "Starting"} ${video ? "video" : "voice"} call`, false);
+  const dialog = recoveryDialog(`${incoming ? "Incoming" : "Starting"} ${video ? "video" : "voice"} call`, false, true);
   dialog.classList.add("call-dialog", video ? "video-call" : "voice-call");
   const callRoom = client?.getRoom(call.roomId);
   const roomName = callRoom ? roomTitle(callRoom, currentSession?.userId) : "conversation";
@@ -2254,14 +2264,14 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   });
   const waiting = openCalls().length > 0;
   // In the background the phone's own call alert rings instead.
-  const ring = () => {
-    if (!incoming || call.state !== CallState.Ringing || !ringsHere() || !ringtoneEnabled()) return;
+  const ring = async () => {
+    if (!incoming || call.state !== CallState.Ringing || !await ringsHere() || call.state !== CallState.Ringing || !ringtoneEnabled()) return;
     void startRingtone(waiting).then((started) => {
       if (call.state !== CallState.Ringing) { stopRingtone(); return; }
       ringButton.hidden = started;
     });
   };
-  ring();
+  void ring();
   document.addEventListener("visibilitychange", ring);
   const remote = document.createElement(video ? "video" : "audio");
   remote.autoplay = true;
@@ -2433,8 +2443,11 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
       stopOtherRinging();
       try {
         // Asked first: once answering fails, the caller can no longer be told.
+        await visibleSoon();
+        if (call.state !== CallState.Ringing) return;
         const media = callClient?.getMediaHandler();
         media?.stopUserMediaStream(await media.getUserMediaStream(true, false, false));
+        if (call.state !== CallState.Ringing) return;
       } catch (error) { if (call.state === CallState.Ringing) call.reject(); setStatus(microphoneProblem(error)); return; }
       try { await call.answer(true, video); }
       catch (error) {
@@ -2493,7 +2506,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   remote.addEventListener("click", () => void startPlayback());
   call.on(sdk.CallEvent.FeedsChanged, refreshMedia);
   call.on(sdk.CallEvent.State, (state) => {
-    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; if (ringingCall?.call === call) ringingCall = null; }
+    if (state !== CallState.Ringing) { stopRingtone(); ringButton.hidden = true; if (ringingCall?.call === call) { ringingCall = null; stopNativeRinging(); } }
     if (state !== CallState.Ringing) for (const button of answers) button.hidden = true;
     if (state === CallState.Ended) { ended(); return; }
     if (state === CallState.Connected && connectedAt === null) { connectedAt = Date.now(); showPictures(); callConnected(); keepQuiet(); }
@@ -2512,7 +2525,7 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
     quiet = setInterval(tell, 60_000);
   };
   const ended = () => {
-    const declined = !incoming && connectedAt === null && call.hangupParty === CallParty.Remote;
+    const declined = !incoming && connectedAt === null && (turnedDown.has(call) || call.hangupParty === CallParty.Remote);
     clearInterval(quiet);
     clearTimeout(giveUp);
     if (connectedAt !== null && callClient) void ringRoom(callClient, call.roomId, { state: "over" });
@@ -2532,24 +2545,28 @@ function showCall(call: sdk.MatrixCall, incoming: boolean, requestedVideo?: bool
   });
   addCall(view);
   refreshMedia();
-  if (incoming && wantedCall && wantedCall.roomId === call.roomId && Date.now() < wantedCall.until) { wantedCall = null; ringingCall?.answer(); }
+  if (incoming && wantedCall && wantedCall.roomId === call.roomId && Date.now() < wantedCall.until) {
+    const mine = (callStarts.get(call.callId) ?? 0) <= wantedCall.at;
+    wantedCall = null;
+    if (mine) ringingCall?.answer();
+  }
 }
 
 /** Declined on the ringing screen before this app had loaded the call. */
 let declinedAlert: { alias: string; at: number } | null = null;
 let ringingCall: { call: sdk.MatrixCall; roomId: string; answer: () => void; decline: () => void } | null = null;
 // A call answered from an alert before this app had loaded it.
-let wantedCall: { roomId: string; until: number } | null = null;
+let wantedCall: { roomId: string; until: number; at: number } | null = null;
 
-function answerFromAlert(roomId: string): void {
+function answerFromAlert(roomId: string, at: number): void {
   if (ringingCall?.roomId === roomId) { ringingCall.answer(); return; }
   if (openCalls().length >= maxOpenCalls || openCalls().some((call) => call.roomId === roomId)) return;
   const room = client?.getRoom(roomId);
   if (room && client && groupCallPeople(client, roomId).length) { showGroupRing(room, false); return; }
-  const wanted = { roomId, until: Date.now() + 30000 };
+  const wanted = { roomId, until: Date.now() + 30000, at };
   wantedCall = wanted;
   setStatus("Connecting the call…");
-  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); } }, 30000);
+  setTimeout(() => { if (wantedCall === wanted) { wantedCall = null; setStatus("That call has ended."); updateCallOnly(); } }, 30000);
 }
 
 const rangAt = new Map<string, number>();
@@ -2580,7 +2597,7 @@ function showGroupRing(room: Room, ringing: boolean): void {
   if (!target || groupRing) return;
   const names = () => groupCallPeople(target, room.roomId).map((id) => senderName(room, id));
   const people = names();
-  const dialog = recoveryDialog(ringing ? `${people[0]} is calling` : "Group call", false);
+  const dialog = recoveryDialog(ringing ? `${people[0]} is calling` : "Group call", false, true);
   dialog.classList.add("group-ring");
   const list = element("ul", "group-ring-people");
   const count = element("p", "muted");
@@ -2603,12 +2620,12 @@ function showGroupRing(room: Room, ringing: boolean): void {
   later.type = "button";
   later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); void ringRoom(target, room.roomId, { state: "answered" }); });
   dialog.append(actions, later);
-  const ring = () => { if (ringing && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  const ring = async () => { if (ringing && await ringsHere() && dialog.open && ringtoneEnabled()) void startRingtone(); };
   document.addEventListener("visibilitychange", ring);
-  dialog.addEventListener("close", () => { clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
+  dialog.addEventListener("close", () => { clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; updateCallOnly(5000); });
   groupRing = { roomId: room.roomId, refresh, close: () => dialog.close() };
   refresh();
-  if (dialog.open) ring();
+  if (dialog.open) { void ring(); updateCallOnly(); }
 }
 
 function isSmallRoom(room: Room): boolean {
@@ -2652,9 +2669,14 @@ async function startCall(roomId: string, video: boolean): Promise<void> {
   showCall(call, false, video);
   let picked = false;
   let ringing: Promise<string> | null = null;
+  const watch = setInterval(async () => {
+    if (call.state !== CallState.InviteSent || !ringing) return;
+    if (await ringDeclined(target, roomId, await ringing) && call.state === CallState.InviteSent) { turnedDown.add(call); call.hangup(CallErrorCode.UserHangup, false); }
+  }, 3000);
   call.on(sdk.CallEvent.State, (state) => {
+    if ([CallState.Connecting, CallState.Connected, CallState.Ended].includes(state)) clearInterval(watch);
     if (state === CallState.Connecting || state === CallState.Connected) picked = true;
-    else if (state === CallState.Ended && ringing && !picked && call.hangupParty !== CallParty.Remote && call.hangupReason !== CallErrorCode.Replaced) void ringing.then((ring) => ringRoom(target, roomId, { state: "missed", ring }));
+    else if (state === CallState.Ended && ringing && !picked && !turnedDown.has(call) && call.hangupParty !== CallParty.Remote && call.hangupReason !== CallErrorCode.Replaced) void ringing.then((ring) => ringRoom(target, roomId, { state: "missed", ring }));
   });
   try {
     if (video) await call.placeVideoCall();
@@ -3483,7 +3505,7 @@ function showCallInvite(room: Room, wanted = false): void {
   if (!target || !inviterId || blocked(inviterId) || groupRing || openCalls().length) return;
   // Only people from a small shared room can make this ring; others show as a normal invitation.
   if (!callContacts().some((person) => person.userId === inviterId && person.rings) || (!wanted && !mayRing(room.roomId))) return;
-  const dialog = recoveryDialog(`${senderName(room, inviterId)} is calling`, false);
+  const dialog = recoveryDialog(`${senderName(room, inviterId)} is calling`, false, true);
   dialog.classList.add("group-ring");
   const feedback = element("p", "", `Group call · started by ${inviterId}`);
   dialog.append(feedback);
@@ -3518,11 +3540,12 @@ function showCallInvite(room: Room, wanted = false): void {
   later.addEventListener("click", () => { dialog.close(); stopNativeRinging(); });
   dialog.append(actions, later);
   let joining = false;
-  const ring = () => { if (!joining && ringsHere() && ringtoneEnabled()) void startRingtone(); };
+  const ring = async () => { if (!joining && await ringsHere() && dialog.open && !joining && ringtoneEnabled()) void startRingtone(); };
   document.addEventListener("visibilitychange", ring);
-  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; });
+  dialog.addEventListener("close", () => { dismissed = true; clearTimeout(timeout); document.removeEventListener("visibilitychange", ring); stopRingtone(); groupRing = null; updateCallOnly(joining ? 5000 : 0); });
   groupRing = { roomId: room.roomId, refresh: () => {}, close: () => dialog.close() };
   ring();
+  updateCallOnly();
 }
 
 function roomCalls(room: Room, since = 0): CallRecord[] {
@@ -5140,8 +5163,9 @@ async function openOnceMedia(roomId: string, eventId: string, media: EncryptedMe
 // Open the room of a tapped alert (cold start, open app, or Android).
 let pendingAlertAlias: string | null = null;
 /** Android alerts name a room by an alias only this device can match. */
-async function openAlertAlias(alias: string, answer = false): Promise<void> {
+async function openAlertAlias(alias: string, answer = false, at = pendingAlertAt): Promise<void> {
   pendingAlertAlias = alias;
+  pendingAlertAt = at;
   pendingAlertAnswer = answer;
   if (!client || !currentSession) return;
   const roomId = await roomForAlias(currentSession.userId, client.getRooms().map((room) => room.roomId), alias);
@@ -5149,6 +5173,8 @@ async function openAlertAlias(alias: string, answer = false): Promise<void> {
   pendingAlertAlias = null;
   openAlertRoom(roomId, answer);
 }
+/** When the alert was tapped. */
+let pendingAlertAt = Date.now();
 let pendingAlertAnswer = new URLSearchParams(location.search).get("answer") === "1";
 let pendingAlertRoom: string | null = new URLSearchParams(location.search).get("room");
 if (pendingAlertRoom) history.replaceState(null, "", location.pathname);
@@ -5159,6 +5185,7 @@ function openAlertInvite(roomId: string, answer: boolean): void {
   activeSection = "notifications";
   renderApp();
   if (answer && isCallRoom(room)) showCallInvite(room, true);
+  updateCallOnly(5000);
 }
 
 function openAlertRoom(roomId: string, answer = false): void {
@@ -5172,7 +5199,8 @@ function openAlertRoom(roomId: string, answer = false): void {
     return;
   }
   pendingAlertRoom = null;
-  if (answer) answerFromAlert(roomId);
+  if (answer) answerFromAlert(roomId, pendingAlertAt);
+  updateCallOnly(5000);
   activeSection = "chats";
   activeRoomId = roomId;
   markRoomRead(roomId);
@@ -5199,19 +5227,44 @@ if (import.meta.env.PROD) window.addEventListener("load", () => setTimeout(() =>
 navigator.serviceWorker?.addEventListener("message", (event) => {
   const data = event.data as { type?: string; roomId?: unknown; answer?: unknown } | null;
   if (typeof data?.roomId !== "string") return;
+  pendingAlertAt = Date.now();
   if (data.type === "open-room") openAlertRoom(data.roomId, data.answer === true);
   else if (data.type === "decline-call" && ringingCall?.roomId === data.roomId) ringingCall.decline();
 });
-onNativeAlertAction(({ action, room }) => {
-  if (action !== "decline") { void openAlertAlias(room, action === "answer"); return; }
+onNativeAlertAction(({ action, room, at = Date.now() }) => {
+  if (action !== "decline") { void openAlertAlias(room, action === "answer", at); return; }
   const userId = currentSession?.userId;
   const ringing = ringingCall;
-  if (!ringing) declinedAlert = { alias: room, at: Date.now() };
-  if (userId && ringing) void roomForAlias(userId, [ringing.roomId], room).then((roomId) => { if (roomId) ringing.decline(); });
+  if (!ringing) declinedAlert = { alias: room, at };
+  if (userId && ringing && (callStarts.get(ringing.call.callId) ?? 0) <= at) void roomForAlias(userId, [ringing.roomId], room).then((roomId) => { if (roomId) ringing.decline(); });
+});
+
+let callOnlyTimer: ReturnType<typeof setTimeout> | undefined;
+/** Tells Android when the call shows on a locked phone, and when it is over. A joined group call needs a moment to open. */
+function updateCallOnly(wait = 0): void {
+  if (!isCallOnly()) return;
+  clearTimeout(callOnlyTimer);
+  const showing = () => openCalls().length > 0 || inGroupCall() || groupRing !== null;
+  const waiting = () => Boolean(wantedCall || pendingAlertAlias || pendingAlertRoom);
+  if (showing()) showCallOnly(true);
+  else if (!waiting()) callOnlyTimer = setTimeout(() => { if (!showing() && !waiting()) showCallOnly(false); }, wait);
+}
+let shrinkAfterUnlock = false;
+onShrink(() => {
+  if (!isCallOnly()) return true;
+  shrinkAfterUnlock = true;
+  unlockChats();
+  return false;
+});
+onCallOnly((on) => {
+  if (on) { updateCallOnly(5000); return; }
+  if (shrinkAfterUnlock) shrink();
+  shrinkAfterUnlock = false;
 });
 
 onCallsChanged((calls) => {
   smallCallShown();
+  updateCallOnly();
   const active = calls.filter((call) => call.live());
   const front = active.find((call) => !call.held()) ?? active[0];
   if (!front) resetSpeaker();

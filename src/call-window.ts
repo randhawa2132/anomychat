@@ -15,7 +15,12 @@ export function openCallWindow(dialog: HTMLDialogElement): void {
   smallCallShown();
 }
 
-function shrink(): void {
+let mayShrink = () => true;
+/** Asked before the chats behind a call are shown. */
+export function onShrink(allowed: () => boolean): void { mayShrink = allowed; }
+
+export function shrink(): void {
+  if (!mayShrink()) return;
   for (const dialog of document.querySelectorAll<HTMLDialogElement>(".call-dialog[open]:not(.small)")) {
     dialog.close();
     dialog.classList.add("small");

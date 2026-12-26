@@ -20,7 +20,7 @@ public class AlertsPlugin extends Plugin {
     public void load() {
         current = new WeakReference<>(this);
         handle(getActivity().getIntent());
-        if (declined != null) send("decline", declined);
+        if (declined != null) send("decline", declined, declinedAt);
         declined = null;
     }
 
@@ -35,28 +35,34 @@ public class AlertsPlugin extends Plugin {
         // Consumed, so reopening the app later does not repeat it.
         intent.removeExtra("key");
         boolean answer = Alerts.ANSWER.equals(intent.getAction());
+        // Android can hand over an old tap again after closing the app.
+        if (answer && intent.getLongExtra("until", 0) < System.currentTimeMillis()) return;
         if (answer) Alerts.answered(getContext(), room);
-        send(answer ? "answer" : "open", room);
+        send(answer ? "answer" : "open", room, System.currentTimeMillis());
     }
 
-    private void send(String action, String room) {
+    private void send(String action, String room, long at) {
         JSObject event = new JSObject();
         event.put("action", action);
         event.put("room", room);
+        event.put("at", at);
         notifyListeners("action", event, true);
     }
 
     private static String declined;
+    private static long declinedAt;
     /** Tells the caller too, as soon as the app runs. */
     static void decline(String room) {
         AlertsPlugin plugin = current.get();
-        if (plugin != null) plugin.send("decline", room);
-        else declined = room;
+        if (plugin != null) { plugin.send("decline", room, System.currentTimeMillis()); return; }
+        declined = room;
+        declinedAt = System.currentTimeMillis();
     }
 
     @PluginMethod
     public void setRooms(PluginCall call) {
-        Alerts.prefs(getContext()).edit().putString("rooms", call.getObject("rooms", new JSObject()).toString()).apply();
+        Alerts.prefs(getContext()).edit().putString("rooms", call.getObject("rooms", new JSObject()).toString())
+            .putString("server", call.getString("server", "")).putString("pushKey", call.getString("pushKey", "")).putString("token", call.getString("token", "")).apply();
         call.resolve();
     }
 
@@ -69,7 +75,30 @@ public class AlertsPlugin extends Plugin {
 
     @PluginMethod
     public void stopRinging(PluginCall call) {
-        Alerts.stopAllCalls(getContext());
+        // While the phone's own ringing screen is in front, it keeps ringing until someone chooses.
+        boolean stop = call.getBoolean("always", true) || !(IncomingCallActivity.isShown() || app().isCovered());
+        if (stop) Alerts.stopAllCalls(getContext());
+        call.resolve(new JSObject().put("stopped", stop));
+    }
+
+    private MainActivity app() { return (MainActivity) getActivity(); }
+
+    @PluginMethod
+    public void callOnly(PluginCall call) {
+        call.resolve(new JSObject().put("on", app().isCallOnly()));
+    }
+
+    /** The web app shows the call and hides everything else, or the call is over. */
+    @PluginMethod
+    public void callWindow(PluginCall call) {
+        boolean open = call.getBoolean("open", false);
+        app().runOnUiThread(() -> app().callWindow(open));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openChats(PluginCall call) {
+        app().runOnUiThread(app()::openChats);
         call.resolve();
     }
 

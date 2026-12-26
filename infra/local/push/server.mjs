@@ -137,8 +137,8 @@ const quietUntil = new Map();
 // Rooms ringing now, so only a real call can be reported missed or answered.
 const activeRings = new Map();
 const ringMs = 60000;
-function send(item, kind, roomId, video, caller) {
-  if (item.kind === "fcm") return sendFcm(item.registrationToken, kind, alias(item, roomId), video, caller && alias(item, caller));
+function send(item, kind, roomId, video, caller, ring) {
+  if (item.kind === "fcm") return sendFcm(item.registrationToken, kind, alias(item, roomId), video, caller && alias(item, caller), ring);
   // Browser alerts are encrypted to the browser, so the push provider cannot read the name.
   return webpush.sendNotification(item.subscription, JSON.stringify({ kind, video, roomId, from: caller?.slice(1).split(":")[0] }), { TTL: kind === "missed" ? 3600 : 45, urgency: "high", timeout: 10000 });
 }
@@ -294,17 +294,36 @@ const server = createServer(async (request, response) => {
       const ringKey = `caller ${caller} ${roomId}`;
       if (now - (recentRings.get(ringKey) || 0) < 2000 || !callerRings(caller)) return json(response, 429, { error: "Wait a moment before calling again" });
       recentRings.set(ringKey, now);
-      const ring = { caller, at: now, invited, id: typeof ringId === "string" ? ringId.slice(0, 64) : "", over: false };
+      const ring = { caller, at: now, invited, rung: members.filter((member) => member !== caller), id: typeof ringId === "string" ? ringId.slice(0, 64) : "", over: false };
       activeRings.set(roomId, ring);
       const targets = Object.values(subscriptions).filter((item) => item.owner !== caller && members.includes(item.owner) && !covered(item) && !blocks(item.owner, caller));
       const results = await Promise.allSettled(targets.map(async (item) => {
-        await send(item, "call", roomId, video === true, caller);
+        await send(item, "call", roomId, video === true, caller, String(ring.at));
         // The call may have ended while this was being sent.
         if (!ring.over) quietUntil.set(`${item.owner} ${roomId}`, now + ringMs + 10000);
       }));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) console.warn("Call alerts not accepted by the push provider:", failed);
       return json(response, 200, { sent: results.length - failed });
+    }
+    // The caller asks whether someone declined on a phone where the app was not running.
+    if (request.method === "GET" && path === "/_push/v1/ring") {
+      const caller = await userId(request);
+      const asked = new URL(request.url, "http://localhost").searchParams;
+      const ring = activeRings.get(asked.get("room") ?? "");
+      return json(response, caller ? 200 : 401, { declined: Boolean(caller && ring?.caller === caller && ring.id && ring.id === asked.get("ring") && ring.declined) });
+    }
+    // Sent by a phone that is not signed in at that moment: its own secret stands in for the account.
+    if (request.method === "POST" && path === "/_push/v1/decline") {
+      const { pushKey, token, room, ring: at } = await body(request);
+      const item = typeof pushKey === "string" && Object.hasOwn(subscriptions, pushKey) ? subscriptions[pushKey] : null;
+      if (!item || !equalSecret(token, item.token) || typeof room !== "string") return json(response, 403, { error: "Unknown device" });
+      const found = [...activeRings].find(([roomId, ring]) => !ring.over && String(ring.at) === at && ring.caller !== item.owner && ring.rung.includes(item.owner) && alias(item, roomId) === room);
+      // Only the call it was sent for: a slow decline must not end a later one. In a group the others keep ringing.
+      if (found && found[1].rung.length === 1) found[1].declined = true;
+      // This person's other devices stop ringing.
+      if (found) await Promise.allSettled(Object.values(subscriptions).filter((other) => other.owner === item.owner).map((other) => send(other, "answered", found[0])));
+      return json(response, 200, {});
     }
     if (request.method === "POST" && path === "/_matrix/push/v1/notify") {
       const notification = (await body(request)).notification;

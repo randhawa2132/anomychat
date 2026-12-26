@@ -26,7 +26,7 @@ public class AlertService extends MessagingService {
         switch (kind) {
             // The open app shows messages and rings by itself.
             case "message": if (!MainActivity.visible) Alerts.showMessage(this, room); break;
-            case "call": if (!MainActivity.visible) Alerts.showCall(this, room, caller, "1".equals(data.get("video"))); break;
+            case "call": if (!MainActivity.visible) Alerts.showCall(this, room, caller, "1".equals(data.get("video")), data.get("ring")); break;
             case "missed": if (MainActivity.visible) Alerts.stopCall(this, room); else Alerts.showMissed(this, room, caller); break;
             case "answered": Alerts.stopCall(this, room); break;
             default: break;
