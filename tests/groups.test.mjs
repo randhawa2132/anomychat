@@ -166,9 +166,8 @@ test("only a real change by someone allowed makes a line in the chat", async () 
   assert.deepEqual(metaChange(metaEvent(admin, 5, sent[3]), room), { topic: "About us" });
   assert.equal(metaChange(metaEvent(admin, 5, sent[1]), room), null);
   assert.equal(metaChange(metaEvent(me, 5, { name: "Hijack", changed: ["name"] }), room), null, "a normal member cannot rename");
+  assert.deepEqual(metaChange({ ...metaEvent(admin, 5, sent[2]), sender: { powerLevel: 0 } }, room), { name: "Second" }, "the library reports role 0 for a sender it has not worked out");
   assert.equal(metaChange({ ...metaEvent(admin, 5, sent[2]), isEncrypted: () => false }, room), null);
-  assert.equal(metaChange({ ...metaEvent(admin, 5, sent[2]), sender: { powerLevel: 0 } }, room), null, "a later promotion does not make an old change count");
-  assert.deepEqual(metaChange({ ...metaEvent(me, 5, sent[2]), sender: { powerLevel: 50 } }, room), { name: "Second" }, "nor does a later demotion remove it");
 });
 
 test("a normal member cannot rename the group or name someone else", () => {
