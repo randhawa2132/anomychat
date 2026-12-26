@@ -43,6 +43,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UpdatePlugin.class);
         registerPlugin(FilesPlugin.class);
         registerPlugin(PhonePlugin.class);
+        registerPlugin(NearbyPlugin.class);
         super.onCreate(savedInstanceState);
         current = new WeakReference<>(this);
         // Blocks screenshots, screen recording and the recent-apps preview.

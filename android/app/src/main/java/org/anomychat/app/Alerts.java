@@ -1,6 +1,7 @@
 package org.anomychat.app;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -14,6 +15,8 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.notification.StatusBarNotification;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.Person;
@@ -39,6 +42,8 @@ final class Alerts {
     static SharedPreferences prefs(Context context) {
         return context.getSharedPreferences("alerts", Context.MODE_PRIVATE);
     }
+
+    static final String SCREEN_FAILED = "screen_failed";
 
     static NotificationManager manager(Context context) {
         return context.getSystemService(NotificationManager.class);
@@ -163,6 +168,18 @@ final class Alerts {
         cancelCall(context, room);
         manager(context).notify("call:" + room, (int) (System.currentTimeMillis() / 1000), call);
         showAgainAfterUnlock(context.getApplicationContext());
+        checkScreen(context.getApplicationContext());
+    }
+
+    /** Android can say full-screen calls are allowed and still not show them, so this remembers what really happened. */
+    private static void checkScreen(Context app) {
+        KeyguardManager lock = app.getSystemService(KeyguardManager.class);
+        if (Build.VERSION.SDK_INT < 34 || !lock.isKeyguardLocked() || manager(app).getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL) return;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            StatusBarNotification ringing = ringing(app);
+            if (ringing == null || !lock.isKeyguardLocked() || IncomingCallActivity.wasLeft(ringing.getNotification().extras.getLong("until"))) return;
+            prefs(app).edit().putBoolean(SCREEN_FAILED, !IncomingCallActivity.isShown() && !MainActivity.visible).apply();
+        }, 4000);
     }
 
     private static BroadcastReceiver unlocked;
