@@ -1032,6 +1032,8 @@ async function connect(session: SavedSession): Promise<void> {
   });
   const next = sdk.createClient({
     store,
+    // A lost connection fails at once, so Retry or nearby phones can take over without waiting for hidden retries.
+    scheduler: new sdk.MatrixScheduler(sdk.MatrixScheduler.RETRY_BACKOFF_RATELIMIT),
     baseUrl: session.baseUrl,
     accessToken: session.accessToken,
     userId: session.userId,
@@ -4285,7 +4287,8 @@ function renderApp(): void {
       const history = room.getLiveTimeline().getEvents();
       const joinedAt = history.findIndex((event) => event.getType() === "m.room.member" && event.getStateKey() === currentSession!.userId && event.getContent().membership === "join" && event.getPrevContent().membership !== "join");
       const beforeJoining = new Set(history.slice(0, Math.max(0, joinedAt)).filter((event) => event.isDecryptionFailure()));
-      const messages = history.filter((event) => !blocked(event.getSender()) && !beforeJoining.has(event) && (!needle || (event.getType() === "m.room.message" && String(shownContent(event).body ?? "").toLocaleLowerCase().includes(needle))) && event.getTs() > clearedAt && !event.isRedacted() && event.isEncrypted() && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
+      // An own message still waiting to be sent has a status and is not encrypted yet.
+      const messages = history.filter((event) => !blocked(event.getSender()) && !beforeJoining.has(event) && (!needle || (event.getType() === "m.room.message" && String(shownContent(event).body ?? "").toLocaleLowerCase().includes(needle))) && event.getTs() > clearedAt && !event.isRedacted() && (event.isEncrypted() || event.status !== null) && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now()));
       const inGroup = room.getJoinedMemberCount() > 2;
       const mayDelete = inGroup && room.currentState.hasSufficientPowerLevelFor("redact", room.getMember(currentSession.userId)?.powerLevel ?? 0);
       let day = "";
