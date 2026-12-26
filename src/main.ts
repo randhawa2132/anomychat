@@ -1497,7 +1497,7 @@ function newGroup(): void {
       dialog.close();
       shareSoon(target, renderDetails);
       openRoomFromList(result.room_id);
-      setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." : !pictured ? "Group created, but the picture was not saved. Add it in Group info." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
+      setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." + (picture ? " Add the picture in Group info after that." : "") : !pictured ? "Group created, but the picture was not saved. Add it in Group info." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
     } catch (error) {
       feedback.textContent = `Could not create the group: ${errorMessage(error)}`;
       submit.disabled = false;
