@@ -176,7 +176,8 @@ final class Alerts {
         KeyguardManager lock = app.getSystemService(KeyguardManager.class);
         if (Build.VERSION.SDK_INT < 34 || !lock.isKeyguardLocked() || manager(app).getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL) return;
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (ringing(app) == null || !lock.isKeyguardLocked()) return;
+            StatusBarNotification ringing = ringing(app);
+            if (ringing == null || !lock.isKeyguardLocked() || IncomingCallActivity.wasLeft(ringing.getNotification().extras.getLong("until"))) return;
             prefs(app).edit().putBoolean(SCREEN_FAILED, !IncomingCallActivity.isShown() && !MainActivity.visible).apply();
         }, 4000);
     }

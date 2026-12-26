@@ -4996,6 +4996,10 @@ async function removeRoom(roomId: string): Promise<void> {
       await redactMessage(target, roomId, item.eventId).catch(() => {});
       dropPending(currentSession?.userId || "", item.eventId);
     }
+    // Only someone at the top level can appoint admins, so the last one to leave passes that on.
+    const appoints = (userId: string) => Boolean(room?.currentState.maySendStateEvent("m.room.power_levels", userId));
+    const admins = others.filter((member) => member.powerLevel >= 50).map((member) => member.userId);
+    if (what === "group" && admins.length && appoints(currentSession?.userId ?? "") && !others.some((member) => appoints(member.userId))) await target.setPowerLevel(roomId, admins, 100);
     await target.leave(roomId);
     left = true;
     await target.forget(roomId);
