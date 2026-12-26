@@ -1048,6 +1048,8 @@ async function connect(session: SavedSession): Promise<void> {
   });
   const next = sdk.createClient({
     store,
+    // A lost connection fails at once, so Retry or nearby phones can take over without waiting for hidden retries.
+    scheduler: new sdk.MatrixScheduler(sdk.MatrixScheduler.RETRY_BACKOFF_RATELIMIT),
     baseUrl: session.baseUrl,
     accessToken: session.accessToken,
     userId: session.userId,
