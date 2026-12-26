@@ -127,11 +127,12 @@ public class AlertsPlugin extends Plugin {
 
     @PluginMethod
     public void fullScreenAllowed(PluginCall call) {
-        call.resolve(new JSObject().put("allowed", Build.VERSION.SDK_INT < 34 || Alerts.manager(getContext()).canUseFullScreenIntent()));
+        call.resolve(new JSObject().put("allowed", Build.VERSION.SDK_INT < 34 || Alerts.manager(getContext()).canUseFullScreenIntent() && !Alerts.prefs(getContext()).getBoolean(Alerts.SCREEN_FAILED, false)));
     }
 
     @PluginMethod
     public void openFullScreenSettings(PluginCall call) {
+        Alerts.prefs(getContext()).edit().remove(Alerts.SCREEN_FAILED).apply();
         if (Build.VERSION.SDK_INT >= 34) getActivity().startActivity(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getContext().getPackageName())));
         call.resolve();
     }

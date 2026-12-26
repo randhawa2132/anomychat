@@ -1,5 +1,6 @@
 import "./older-browsers";
 import * as sdk from "matrix-js-sdk";
+import { version as appVersion } from "../package.json";
 import { ClientEvent, ConnectionError, Direction, EventStatus, HttpApiEvent, MatrixEventEvent, PushRuleActionName, RoomEvent, RoomMemberEvent, UserEvent, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 // The SDK does not re-export its crypto, WebRTC or message-content types from the
 // package root, so those paths stay deep. matrix-js-sdk is pinned to an exact
@@ -1220,12 +1221,21 @@ async function connect(session: SavedSession): Promise<void> {
   void offerFullScreenCalls();
 }
 
-/** Without this Android permission a locked phone rings but does not show who is calling. Asked at most once a week; Settings keeps the button. */
+let askingFullScreen = false;
+/** Without this Android permission a locked phone rings but does not show who is calling. "Cancel" is kept for a week, or until the next version. */
 async function offerFullScreenCalls(): Promise<void> {
-  const asked = storageKey("full-screen-asked-v1");
-  if (!nativePushAvailable() || Date.now() - (Number(localStorage.getItem(asked)) || 0) < 7 * 86_400_000 || !await fullScreenCallsBlocked().catch(() => false) || document.querySelector("dialog[open]")) return;
-  localStorage.setItem(asked, String(Date.now()));
-  if (await confirmAction("Show calls on the lock screen?", "Android needs your permission to show who is calling while the phone is locked. Turn on the switch for AnomyChat on the next screen.", "Continue")) void openFullScreenSettings();
+  const cancelled = storageKey("full-screen-cancelled-v1");
+  const target = client;
+  const [version, at] = (localStorage.getItem(cancelled) ?? "").split("|");
+  if (askingFullScreen || !target || !nativePushAvailable() || version === appVersion && Date.now() - Number(at) < 7 * 86_400_000) return;
+  askingFullScreen = true;
+  try {
+    if (!await fullScreenCallsBlocked().catch(() => false)) return;
+    while (document.querySelector("dialog[open]")) await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (client !== target) return;
+    if (await confirmAction("Show calls on the lock screen?", "Your phone is not showing AnomyChat calls while it is locked. Turn on the switch for AnomyChat on the next screen. If it is already on, turn it off and on again.", "Continue")) await openFullScreenSettings();
+    else localStorage.setItem(cancelled, `${appVersion}|${Date.now()}`);
+  } finally { askingFullScreen = false; }
 }
 
 let updateCheckedAt = 0;
@@ -5528,6 +5538,7 @@ document.addEventListener("visibilitychange", () => {
   if (client && Date.now() - hiddenAt > 5000) wake();
   if (client && activeSection === "chats" && activeRoomId) { markRoomRead(activeRoomId); renderApp(); }
   void offerUpdate();
+  void offerFullScreenCalls();
 });
 /** Closes the front window, or goes back one screen. False when there is nothing left to close. */
 function goBack(): boolean {
