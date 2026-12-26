@@ -1554,8 +1554,10 @@ async function reloadLostChats(target: MatrixClient, store: ReturnType<typeof sa
   const lost = () => [...joined].filter((roomId) => target.getRoom(roomId)?.getMyMembership() !== "join");
   if (reloadedChats || !lost().length) return;
   // A chat joined a moment ago may still be on its way.
-  do await new Promise((resolve) => setTimeout(resolve, 2000));
-  while (client === target && (openCalls().length || ringingCall || groupRing || joiningGroupCall() || inGroupCall()));
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    joined = new Set((await target.getJoinedRooms()).joined_rooms);
+  } while (client === target && (openCalls().length || ringingCall || groupRing || joiningGroupCall() || inGroupCall()));
   const session = currentSession;
   if (reloadedChats || client !== target || !session || !lost().length) return;
   reloadedChats = true;
