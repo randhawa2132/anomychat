@@ -1455,6 +1455,22 @@ function keepLinkFromAddress(): void {
   history.replaceState(history.state, "", location.pathname + location.search);
 }
 
+let reloadedChats = false;
+/** Loads every chat from the server again when the saved copy has lost one. Keys and sign-in stay. */
+async function reloadLostChats(target: MatrixClient, store: ReturnType<typeof savedChats>, joined: Set<string>): Promise<void> {
+  const lost = () => [...joined].filter((roomId) => target.getRoom(roomId)?.getMyMembership() !== "join");
+  if (reloadedChats || !lost().length) return;
+  // A chat joined a moment ago may still be on its way.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const session = currentSession;
+  if (client !== target || !session || !lost().length || openCalls().length || ringingCall || inGroupCall()) return;
+  reloadedChats = true;
+  target.stopClient();
+  store.wantsSave = () => false;
+  await store.deleteAllData().catch(() => {});
+  if (client === target) await openSaved(session);
+}
+
 /** The server does not mention rooms that were deleted while this device was offline. */
 async function dropDeletedRooms(target: MatrixClient, store: ReturnType<typeof savedChats>): Promise<void> {
   const before = target.getRooms().filter((room) => room.getMyMembership() === "join");
@@ -1467,6 +1483,7 @@ async function dropDeletedRooms(target: MatrixClient, store: ReturnType<typeof s
     }
     await store.save(true);
     if (client === target) renderFromSync();
+    await reloadLostChats(target, store, joined);
   } catch { /* Checked again at the next start. */ }
 }
 
@@ -3859,7 +3876,7 @@ function renderApp(): void {
   fullScreen.type = "button";
   fullScreen.hidden = true;
   fullScreen.addEventListener("click", () => void openFullScreenSettings());
-  if (activeSection === "settings") void fullScreenCallsBlocked().then((blocked) => { fullScreen.hidden = !blocked; }).catch(() => {});
+  if (activeSection === "settings") void fullScreenCallsBlocked().then((blocked) => { fullScreen.hidden = !nativePushAvailable(); fullScreen.textContent = blocked ? "Allow full-screen calls" : "Full-screen calls: on"; }).catch(() => {});
   const header = element("div", "section-header");
   header.append(element("h2", "", "Rooms"));
   const chat = element("button", "icon-button");
