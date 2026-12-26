@@ -1659,14 +1659,16 @@ function inviteForm(roomId: string): void {
   const form = element("form", "recovery-form");
   const feedback = element("p", "status");
   const submit = element("button", "primary", "Send invitations");
+  let sending = false;
   submit.type = "submit";
   submit.disabled = true;
-  const people = peoplePicker(session, (userId) => ["join", "invite"].includes(room.getMember(userId)?.membership ?? ""), () => { submit.disabled = !people.picked.size; });
+  const people = peoplePicker(session, (userId) => ["join", "invite"].includes(room.getMember(userId)?.membership ?? ""), () => { submit.disabled = sending || !people.picked.size; });
   form.append(people.node, feedback, submit);
   const link = inviteLinkPanel(target, room);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    submit.disabled = true;
+    if (sending) return;
+    sending = submit.disabled = true;
     feedback.textContent = "Sending invitations…";
     const failed: string[] = [];
     let unknown = false;
@@ -1676,11 +1678,13 @@ function inviteForm(roomId: string): void {
         unknown ||= !await accountKnown(target, userId);
         await target.invite(roomId, userId);
         people.picked.delete(userId);
+        people.node.querySelector(`[data-user-id="${CSS.escape(userId)}"]`)?.remove();
         sent++;
       } catch (error) { failed.push(`${userId}: ${errorMessage(error)}`); }
     }
     if (client !== target) return;
-    if (failed.length) { feedback.textContent = `Could not invite ${failed.join("; ")}`; submit.disabled = false; return; }
+    sending = false;
+    if (failed.length) { feedback.textContent = `Could not invite ${failed.join("; ")}`; submit.disabled = !people.picked.size; return; }
     dialog.close();
     setStatus(unknown ? unknownInvite : sent === 1 ? "Invitation sent" : "Invitations sent");
   });

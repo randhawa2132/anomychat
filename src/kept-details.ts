@@ -32,10 +32,14 @@ export function keptPicture(slot: string): MatrixEvent | undefined {
   return event?.isRedacted() ? undefined : event;
 }
 
+/** Every device must pick the same one of two pictures sent in the same millisecond. */
+const newer = (ts: number, id: string, old: MatrixEvent): boolean => ts > old.getTs() || ts === old.getTs() && id > old.getId()!;
+
 /** Keeps the newest picture for a person or room. */
 export function keepPicture(client: MatrixClient, slot: string, event: MatrixEvent): void {
   const old = pictures.get(slot);
-  if (!event.getId()?.startsWith("$") || old && (old.getId() === event.getId() || !old.isRedacted() && old.getTs() > event.getTs())) return;
+  const id = event.getId();
+  if (!id?.startsWith("$") || old && (old.getId() === id || !old.isRedacted() && !newer(event.getTs(), id, old))) return;
   pictures.set(slot, event);
   saveKeptSoon(client);
 }
@@ -55,7 +59,7 @@ export function importPictures(data: unknown): boolean {
   for (const [slot, item] of Object.entries(data && typeof data === "object" ? data as Record<string, Partial<SharedPicture> | null> : {})) {
     const old = pictures.get(slot);
     if (!readable || !item || typeof item.room !== "string" || typeof item.id !== "string" || !item.id.startsWith("$") || typeof item.sender !== "string" || typeof item.ts !== "number" || !item.content || typeof item.content !== "object") continue;
-    if (removed.has(item.id) || old && !old.isRedacted() && old.getTs() >= item.ts) continue;
+    if (removed.has(item.id) || old && !old.isRedacted() && !newer(item.ts, item.id, old)) continue;
     const event = new MatrixEvent({ type: "m.room.message", content: item.content, sender: item.sender, room_id: item.room, event_id: item.id, origin_server_ts: item.ts });
     // It was read from an encrypted message on the other device, and is treated as one here.
     event.makeEncrypted("m.room.encrypted", {}, "", "");
