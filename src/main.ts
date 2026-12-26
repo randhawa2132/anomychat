@@ -3448,7 +3448,7 @@ function newChat(): void {
     try {
       const userId = matrixUserId(value, session.userId);
       if (userId === session.userId) throw new Error("Enter someone else's username.");
-      const existing = target.getRooms().find((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent() && !isCallRoom(room) && room.getJoinedMemberCount() + room.getInvitedMemberCount() === 2 && ["join", "invite"].includes(room.getMember(userId)?.membership ?? ""));
+      const existing = target.getRooms().find((room) => room.getMyMembership() === "join" && room.hasEncryptionStateEvent() && !isCallRoom(room) && !isGroupRoom(room) && room.getJoinedMemberCount() + room.getInvitedMemberCount() === 2 && ["join", "invite"].includes(room.getMember(userId)?.membership ?? ""));
       if (!existing) feedback.textContent = "Starting an encrypted chat…";
       const known = existing ? true : await accountKnown(target, userId);
       const roomId = existing?.roomId ?? (await createEncryptedRoom(target, [userId])).room_id;
