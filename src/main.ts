@@ -1504,12 +1504,12 @@ function newGroup(): void {
       keepRoomName(result.room_id, groupName);
       const named = await waitForEncryptedRoom(target, result.room_id).then((created) => sendRoomMeta(target, created, { name: groupName })).then(() => true, () => false);
       if (client !== target) return;
-      const pictured = !picture || named && await sendSecurePicture([result.room_id], picture, "room");
+      const pictured = !picture || await sendSecurePicture([result.room_id], picture, "room");
       if (client !== target) return;
       dialog.close();
       shareSoon(target, renderDetails);
       openRoomFromList(result.room_id);
-      setStatus(!named ? "Group created. Others see its name once this device is unlocked with your recovery key." + (picture ? " Add the picture in Group info after that." : "") : !pictured ? "Group created, but the picture was not saved. Add it in Group info." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
+      setStatus(!named ? `Group created. ${recoveryState === "restore" ? "Others see its name once this device is unlocked with your recovery key." : "Its name could not be shared. Save it again in Group info."}${pictured ? "" : " Add the picture there too."}` : !pictured ? "Group created, but the picture was not saved. Add it in Group info." : people.picked.size ? "Group created. The people you picked get an invitation." : "Group created");
     } catch (error) {
       feedback.textContent = `Could not create the group: ${errorMessage(error)}`;
       submit.disabled = false;
