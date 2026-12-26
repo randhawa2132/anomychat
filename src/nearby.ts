@@ -52,7 +52,7 @@ const net = mesh({
 function show(message: EmergencyMessage): void {
   if (!session || !addNearby(message)) return;
   // The chat may already have it, when only the server's answer to the sender was lost.
-  if (session.client.getRoom(message.roomId)?.getLiveTimeline().getEvents().some((event) => event.getSender() === message.sender && event.getType() === "m.room.message" && event.getOriginalContent().body === message.text && typeof flag(event.getOriginalContent(), "nearby") !== "string" && isTwin(message.at, event.getTs()))) { finishNearby(message.id, message.roomId, message.sender); return; }
+  if (message.retry && session.client.getRoom(message.roomId)?.getLiveTimeline().getEvents().some((event) => event.getSender() === message.sender && event.getType() === "m.room.message" && event.getOriginalContent().body === message.text && typeof flag(event.getOriginalContent(), "nearby") !== "string" && isTwin(message.at, event.getTs()))) { finishNearby(message.id, message.roomId, message.sender); return; }
   session.changed();
   if (session.silent(message.sender, message.roomId)) return;
   if (document.hidden) void Nearby.alert().catch(() => {});
@@ -194,7 +194,7 @@ export async function sendNearby(client: MatrixClient, roomId: string, text: str
   if (!own || client !== session?.client) return false;
   const { userId, changed } = session;
   const at = Date.now();
-  const packet = await seal(own.room, userId, own.signer, text, at, ttl);
+  const packet = await seal(own.room, userId, own.signer, text, at, ttl, failed !== undefined);
   addNearby({ id: packetId(packet), roomId, sender: userId, at, text, ...(ttl ? { ttl } : {}) }, toBase64(packet), failed);
   net.post(packet);
   changed();

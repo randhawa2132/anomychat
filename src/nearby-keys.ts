@@ -87,7 +87,8 @@ export async function keyToAnnounce(roomId: string, joined: string[]): Promise<{
 
 export function keyAnnounced(roomId: string, secret: string, joined: string[]): void {
   // The chat may have shown it already, before the answer to sending it.
-  saved.own[roomId] = { key: secret, members: joined, seen: saved.rooms[roomId]?.[owner]?.key === secret };
+  const seen = saved.own[roomId]?.key === secret && saved.own[roomId].seen || saved.rooms[roomId]?.[owner]?.key === secret;
+  saved.own[roomId] = { key: secret, members: joined, seen };
   save();
 }
 

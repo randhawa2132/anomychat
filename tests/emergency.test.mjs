@@ -45,3 +45,13 @@ test("a packet stops after seven hops, stays readable, and counts once", async (
   assert.equal((await open(packet, [room])).text, "pass it on");
   assert.equal(passOn(packet), null);
 });
+
+test("a timer and a repeated try travel with the message", async () => {
+  const at = Date.now();
+  const packet = await seal(room, "@ann:example.com", ann.privateKey, "short", at, 60_000, true);
+  const message = await open(packet, [room], at + 1000);
+  assert.deepEqual([message.ttl, message.retry], [60_000, true]);
+  assert.equal(await open(packet, [room], at + 61_000), null);
+  const again = await open(await seal(room, "@ann:example.com", ann.privateKey, "stays", at, 0, true), [room], at);
+  assert.deepEqual([again.ttl, again.retry], [undefined, true]);
+});
