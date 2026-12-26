@@ -1116,6 +1116,9 @@ async function connect(session: SavedSession): Promise<void> {
     const metaRoom = next.getRoom(event.getRoomId());
     if (absorbPrivateMeta(event, metaRoom)) renderFromSync();
     answerNameRequest(next, event, metaRoom, blocked);
+    // Kept even when only a group is shared with them, for a private chat later.
+    const picture = pictureIn(event);
+    if (picture?.kind === "profile") keepPicture(next, picture.owner, event);
     saveKeptSoon(next);
     shareSoon(next, renderDetails);
     handleViewOnceReceipt(event);
