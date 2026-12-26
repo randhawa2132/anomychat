@@ -4502,7 +4502,8 @@ function renderApp(): void {
       const inGroup = group;
       const lines = new Map<MatrixEvent, string>();
       if (inGroup && !needle) for (const event of history) { const line = groupLine(room, event); if (line) lines.set(event, line); }
-      const messages = history.filter((event) => !blocked(event.getSender()) && !beforeJoining.has(event) && event.getTs() > clearedAt && !event.isRedacted() && (lines.has(event) || (!needle || (event.getType() === "m.room.message" && String(shownContent(event).body ?? "").toLocaleLowerCase().includes(needle))) && event.isEncrypted() && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now())));
+      // An own message still waiting to be sent has a status and is not encrypted yet.
+      const messages = history.filter((event) => !blocked(event.getSender()) && !beforeJoining.has(event) && event.getTs() > clearedAt && !event.isRedacted() && (lines.has(event) || (!needle || (event.getType() === "m.room.message" && String(shownContent(event).body ?? "").toLocaleLowerCase().includes(needle))) && (event.isEncrypted() || event.status !== null) && ((event.getType() === "m.room.message" && event.getRelation()?.rel_type !== "m.replace") || callEvents.has(event.getType()) || event.isDecryptionFailure()) && (!messageExpiry(event) || messageExpiry(event)! > Date.now())));
       const mayDelete = inGroup && room.currentState.hasSufficientPowerLevelFor("redact", room.getMember(currentSession.userId)?.powerLevel ?? 0);
       let day = "";
       let previousSender: string | undefined;
