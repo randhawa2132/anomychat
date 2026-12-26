@@ -36,13 +36,13 @@ export async function unseal(backupKey: Uint8Array, content: unknown): Promise<s
 
 type Entry = { value?: unknown; ts?: unknown } | null | undefined;
 const adds = (mine: Entry, theirs: Entry) => Boolean(mine) && (!(Number(theirs?.ts) >= 0) || Number(mine!.ts) > Number(theirs!.ts) || mine!.ts === theirs!.ts && String(mine!.value) > String(theirs!.value));
-type Details = { meta?: { rooms?: Record<string, { name?: Entry; topic?: Entry }>; people?: Record<string, Entry> }; pictures?: Record<string, Entry> };
+type Details = { meta?: { rooms?: Record<string, { name?: Entry; topic?: Entry }>; people?: Record<string, Entry> }; pictures?: Record<string, { id?: unknown; ts?: unknown } | null | undefined> };
 
 /** True when this device knows something the saved copy lacks. Being merely different is not enough, or two devices could overwrite each other forever. */
 export function knowsMore(mine: Details, saved: Details | null): boolean {
   return Object.entries(mine.meta?.rooms ?? {}).some(([id, room]) => adds(room.name, saved?.meta?.rooms?.[id]?.name) || adds(room.topic, saved?.meta?.rooms?.[id]?.topic))
     || Object.entries(mine.meta?.people ?? {}).some(([id, person]) => adds(person, saved?.meta?.people?.[id]))
-    || Object.entries(mine.pictures ?? {}).some(([slot, picture]) => adds({ ts: picture?.ts, value: "" }, saved?.pictures?.[slot] && { ts: saved.pictures[slot]!.ts, value: "" }));
+    || Object.entries(mine.pictures ?? {}).some(([slot, picture]) => adds(picture && { ts: picture.ts, value: picture.id }, saved?.pictures?.[slot] && { ts: saved.pictures[slot]!.ts, value: saved.pictures[slot]!.id }));
 }
 
 let running = false;
@@ -75,6 +75,12 @@ export async function shareOwnDetails(client: MatrixClient, changed: () => void)
     if (mine !== account) return;
     // Not kept when unreadable: the right key may still come.
     lastRead = read.text === null ? null : read;
+    // Details this device cannot read belong to another recovery key. Only a device with the current key may replace them.
+    if (data && read.text === null) {
+      const cryptoApi = client.getCrypto()!;
+      const backup = await cryptoApi.getKeyBackupInfo();
+      if (!backup || !(await cryptoApi.isKeyBackupTrusted(backup)).matchesDecryptionKey || mine !== account) return;
+    }
     let saved: Details | null = null;
     try { saved = JSON.parse(read.text ?? "null") as Details | null; } catch { /* Written again below. */ }
     // Both run: `||` would skip the pictures when a name changed.

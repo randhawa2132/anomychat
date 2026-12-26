@@ -65,7 +65,7 @@ test("a second sign-in that cannot read the name message gets the name from the 
   const room = makeRoom();
   absorbPrivateMeta(metaEvent(admin, 100, { name: "room", members: { [admin]: "Test One" } }), room);
   const saved = await seal(backupKey, JSON.stringify({ meta: exportMeta(), pictures: {} }));
-  assert.equal(JSON.stringify(saved).includes("room"), false, "the server copy must not show the name");
+  assert.deepEqual(Object.keys(saved).sort(), ["data", "iv", "v"], "the server copy holds nothing readable");
   // Chrome signs in later. The message key is not in the backup, so nothing is absorbed.
   store.clear();
   loadPrivateMeta(me);
@@ -129,6 +129,13 @@ test("a group picture read on one device shows on another, with the same checks 
   assert.equal(keptPicture("!other:example.com"), undefined, "a picture is not moved to another room");
   assert.equal(keptPicture("!bad:example.com"), undefined);
   assert.equal(importPictures(shared), false, "nothing newer the second time");
+  const same = (event_id) => ({ [id]: { ...shared[id], id: event_id } });
+  assert.equal(importPictures(same("$aaa")), false, "of two pictures at the same moment every device keeps the same one");
+  assert.equal(importPictures(same("$zzz")), true);
+  assert.equal(knowsMore({ pictures: same("$zzz") }, { pictures: same("$pic") }), true);
+  assert.equal(knowsMore({ pictures: same("$pic") }, { pictures: same("$zzz") }), false);
+  dropPicture("$zzz");
+  assert.equal(importPictures(shared), true);
   assert.equal(holdsRemoved(shared), false);
   dropPicture("$pic");
   assert.equal(importPictures(shared), false, "a deleted picture stays deleted");
@@ -160,6 +167,8 @@ test("only a real change by someone allowed makes a line in the chat", async () 
   assert.equal(metaChange(metaEvent(admin, 5, sent[1]), room), null);
   assert.equal(metaChange(metaEvent(me, 5, { name: "Hijack", changed: ["name"] }), room), null, "a normal member cannot rename");
   assert.equal(metaChange({ ...metaEvent(admin, 5, sent[2]), isEncrypted: () => false }, room), null);
+  assert.equal(metaChange({ ...metaEvent(admin, 5, sent[2]), sender: { powerLevel: 0 } }, room), null, "a later promotion does not make an old change count");
+  assert.deepEqual(metaChange({ ...metaEvent(me, 5, sent[2]), sender: { powerLevel: 50 } }, room), { name: "Second" }, "nor does a later demotion remove it");
 });
 
 test("a normal member cannot rename the group or name someone else", () => {
@@ -253,4 +262,18 @@ test("details of one account never reach the next one", async () => {
   await sharing;
   assert.equal(privateRoomName(id), undefined);
   assert.equal(written, 0);
+});
+
+test("details saved with another recovery key are only replaced by a device that has the current key", async () => {
+  const saved = await seal(new Uint8Array(32).fill(9), JSON.stringify({ meta: exportMeta() }));
+  for (const [current, writes] of [[false, 0], [true, 1]]) {
+    forgetOwnDetails();
+    loadPrivateMeta("@replaced:example.com");
+    keepRoomName(id, "Known here");
+    let written = 0;
+    const crypto = { getSessionBackupPrivateKey: async () => backupKey, getKeyBackupInfo: async () => ({ version: "2" }), isKeyBackupTrusted: async () => ({ trusted: true, matchesDecryptionKey: current }) };
+    await shareOwnDetails({ clientRunning: true, getCrypto: () => crypto, getAccountData: () => ({ getContent: () => saved }), setAccountData: async () => { written++; } }, () => {});
+    assert.equal(written, writes);
+  }
+  forgetOwnDetails();
 });
