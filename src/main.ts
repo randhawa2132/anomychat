@@ -4846,8 +4846,8 @@ function renderApp(): void {
         fitComposer(input);
         const mentioned = mentionedIn(body, people);
         try {
-          if (!editId && await sendNearby(client, room.roomId, body, disappearingDuration(room.roomId))) return;
           await requireKnownIdentities(client, room);
+          if (!editId && await sendNearby(client, room.roomId, body, ttl)) return;
           if (editId) {
             const edited = room.findEventById(editId);
             const expiresIn = edited && flag(edited.getOriginalContent(), "expires_in_ms");
@@ -4876,7 +4876,7 @@ function renderApp(): void {
           // A failed edit has no bubble of its own, so it only goes back to the message box.
           if (failed && editId) client?.cancelPendingEvent(failed);
           // The server did not answer, so the message goes through nearby phones when they are on.
-          if (failed && !editId && error instanceof ConnectionError && client && await sendNearby(client, room.roomId, body, disappearingDuration(room.roomId), failed.getTxnId() ?? "").catch(() => false)) { client.cancelPendingEvent(failed); return; }
+          if (failed && !editId && error instanceof ConnectionError && client && await sendNearby(client, room.roomId, body, ttl, failed.getTxnId() ?? "").catch(() => false)) { client.cancelPendingEvent(failed); return; }
           const shown = failed && !editId;
           if (!draftTextByRoom.get(room.roomId) && !editingByRoom.has(room.roomId) && !replyToByRoom.has(room.roomId) && !shown) {
             input.value = body;
