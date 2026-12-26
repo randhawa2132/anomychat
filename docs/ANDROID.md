@@ -23,9 +23,7 @@ On Windows use `gradlew.bat`. The debug APK appears at `android/app/build/output
 
 ## Calls and alerts on the phone
 
-An incoming call rings with the phone's ringtone until it is answered, declined or stops, and shows a full-screen call on a locked phone. Unlock the phone to answer. If calls only appear as a small banner, open **Settings → Allow full-screen calls** in the app. Alerts show the chat's name but never message text: the name is added on the phone and is not sent through Google. On Samsung and similar phones, set the app's battery use to **Unrestricted** so calls are not delayed.
-
-Declining while the app is fully closed silences your phone, but the caller keeps hearing it ring until they hang up.
+An incoming call rings with the phone's ringtone until it is answered, declined or stops, and shows a full-screen call on a locked phone. You can answer without unlocking: only the call shows, never your chats, and the phone and app locks stay on. If calls only appear as a small banner, open **Settings → Allow full-screen calls** in the app. Alerts show the chat's name but never message text: the name is added on the phone and is not sent through Google. On Samsung and similar phones, set the app's battery use to **Unrestricted** so calls are not delayed.
 
 If the website is also signed in on an Android phone, only the app alerts you, as long as it was opened in the last 7 days. The server cannot tell two phones apart: with the app on one phone and only the browser on another, the second one stays quiet too.
 
