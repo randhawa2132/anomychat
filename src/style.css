@@ -313,3 +313,5 @@ dialog.photo-viewer{position:fixed;inset:0;width:100vw;height:100dvh;max-width:n
 .room-info-actions{display:grid;justify-items:start;margin:8px 0}.room-info-actions .text-button{padding:9px 0;text-align:left}.room-info-timer{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 0;font-size:13px}.room-info .menu-danger{color:#c45050;padding:9px 0}
 .member-row .admin-badge{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:8px;background:var(--bubble);color:var(--accent-strong);font-weight:650}.room-info .room-member-heading{flex-wrap:wrap}
 .room-info .muted,.recovery-form>.muted{margin:0}.people-picker .call-person input{padding:0}.room-info-timer .expiry-select{width:auto;padding:7px 8px}
+/* A call answered on a locked phone: nothing else may be seen. */
+html.call-only body>:not(.call-dialog):not(.group-ring){visibility:hidden!important}

@@ -146,6 +146,16 @@ export async function alertPreferencesChanged(client: MatrixClient): Promise<voi
   }
 }
 
+/** Whether someone declined on a phone where the app was not running. */
+export async function ringDeclined(client: MatrixClient, roomId: string, ring: string): Promise<boolean> {
+  const accessToken = client.getAccessToken();
+  const url = new URL("/_push/v1/ring", client.getHomeserverUrl());
+  url.searchParams.set("room", roomId);
+  url.searchParams.set("ring", ring);
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } }).catch(() => null);
+  return response?.ok ? (await response.json().catch(() => ({})) as { declined?: boolean }).declined === true : false;
+}
+
 /** `shared` lists rooms that show invited people already know the caller. */
 type Ring = { video?: boolean; state?: "missed" | "answered" | "busy" | "over"; shared?: string[]; ring?: string };
 /** Starts ringing the other people in the room, or stops it. Returns the ring's id, so a late "missed" cannot end a newer ring. Best effort. */

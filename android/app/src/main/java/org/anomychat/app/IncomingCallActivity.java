@@ -1,7 +1,6 @@
 package org.anomychat.app;
 
 import android.app.Activity;
-import android.app.KeyguardManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -93,9 +92,10 @@ public class IncomingCallActivity extends Activity {
     private void showCall() {
         handler.removeCallbacksAndMessages(null);
         room = getIntent().getStringExtra("room");
+        current = new WeakReference<>(this);
         long left = getIntent().getLongExtra("until", 0) - System.currentTimeMillis();
         if (room == null || left <= 0) { close(); return; }
-        current = new WeakReference<>(this);
+        if (Alerts.ANSWER.equals(getIntent().getAction())) { answer(); return; }
         handler.postDelayed(this::close, left);
         setContentView(layout(Alerts.callNames(this, room, getIntent().getStringExtra("caller")), getIntent().getBooleanExtra("video", false)));
     }
@@ -124,26 +124,17 @@ public class IncomingCallActivity extends Activity {
     }
 
     private void decline() {
-        Alerts.stopCall(this, room);
-        AlertsPlugin.decline(room);
+        Alerts.decline(this, room, getIntent().getStringExtra("ring"), () -> {});
         close();
     }
 
-    /** The phone must be unlocked first, because answering opens the chat app. */
+    /** The app shows only the call, so nothing has to be unlocked first. */
     private void answer() {
-        leave(getIntent().getLongExtra("until", 0));
-        Alerts.manager(this).cancel("call:" + room, 1);
-        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !keyguard.isKeyguardLocked()) { openApp(); return; }
-        // The deadline keeps running, so cancelling the unlock cannot leave this screen open.
-        keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
-            @Override public void onDismissSucceeded() { openApp(); }
-            @Override public void onDismissError() { openApp(); }
-        });
-    }
-
-    private void openApp() {
-        startActivity(Alerts.appIntent(this, Alerts.ANSWER, room));
+        long until = getIntent().getLongExtra("until", 0);
+        leave(until);
+        Alerts.cancelCall(this, room);
+        MainActivity.answer();
+        startActivity(Alerts.appIntent(this, Alerts.ANSWER, room).putExtra("until", until));
         close();
     }
 

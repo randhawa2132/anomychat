@@ -109,11 +109,14 @@ export async function sendNativePushTest(client: MatrixClient, userId: string): 
   await pushJson(await fetch(endpoint(client, "/_push/v1/test"), { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify({ pushKey }) }));
 }
 
-type AlertAction = { action: "open" | "answer" | "decline"; room: string };
+type AlertAction = { action: "open" | "answer" | "decline"; room: string; at?: number };
 const Alerts = registerPlugin<{
-  setRooms(options: { rooms: Record<string, string> }): Promise<void>;
+  setRooms(options: { rooms: Record<string, string>; server: string; pushKey: string; token: string }): Promise<void>;
   clear(): Promise<void>;
-  stopRinging(): Promise<void>;
+  stopRinging(options: { always: boolean }): Promise<{ stopped: boolean }>;
+  callOnly(): Promise<{ on: boolean }>;
+  callWindow(options: { open: boolean }): Promise<void>;
+  openChats(): Promise<void>;
   setCall(options: { active: boolean; name?: string; video?: boolean; held?: boolean; since?: number }): Promise<void>;
   fullScreenAllowed(): Promise<{ allowed: boolean }>;
   openFullScreenSettings(): Promise<void>;
@@ -138,7 +141,7 @@ export async function roomForAlias(userId: string, roomIds: string[], alias: str
 let savedRooms = "";
 let namesCleared = 0;
 /** Gives the phone room names to show in alerts. They stay in this app's private storage. */
-export async function saveAlertNames(userId: string, rooms: { id: string; name: string }[]): Promise<void> {
+export async function saveAlertNames(userId: string, server: string, rooms: { id: string; name: string }[]): Promise<void> {
   const token = nativePushAvailable() && localStorage.getItem(aliasKeyName(userId));
   if (!token) return;
   const next = JSON.stringify([token, rooms]);
@@ -148,7 +151,7 @@ export async function saveAlertNames(userId: string, rooms: { id: string; name: 
   for (const { id, name } of rooms) names[await roomAlias(token, id)] = name;
   // Signing out meanwhile must not bring the names back.
   if (clearedBefore !== namesCleared) return;
-  await Alerts.setRooms({ rooms: names });
+  await Alerts.setRooms({ rooms: names, server: new URL(server).origin, pushKey: localStorage.getItem(keyName(userId)) ?? "", token });
   savedRooms = next;
 }
 
@@ -165,8 +168,26 @@ export async function clearNativeAlerts(revokedUserId?: string): Promise<void> {
 }
 
 export function stopNativeRinging(): void {
-  if (nativePushAvailable()) void Alerts.stopRinging().catch(() => {});
+  if (nativePushAvailable()) void Alerts.stopRinging({ always: true }).catch(() => {});
 }
+
+/** Whether the app may ring now: not while the phone's own ringing screen is in front. */
+export async function takeOverRinging(): Promise<boolean> {
+  return !nativePushAvailable() || Alerts.stopRinging({ always: false }).then(({ stopped }) => stopped, () => true);
+}
+
+let callOnly = false;
+/** A call answered without unlocking: Android shows this app only while nothing but the call is visible. */
+export function onCallOnly(handle: (on: boolean) => void): void {
+  if (!nativePushAvailable()) return;
+  const set = (on: boolean) => { callOnly = on; document.documentElement.classList.toggle("call-only", on); handle(on); };
+  window.addEventListener("anomychat-call-only", (event) => set((event as Event & { on?: boolean }).on === true));
+  void Alerts.callOnly().then(({ on }) => { if (on) set(true); }, () => {});
+}
+
+export const isCallOnly = (): boolean => callOnly;
+export const showCallOnly = (open: boolean): void => void Alerts.callWindow({ open }).catch(() => {});
+export const unlockChats = (): void => void Alerts.openChats().catch(() => {});
 
 let shownCall = "";
 /** Keeps the microphone working in the background and shows the call in the phone's notifications. */
