@@ -314,11 +314,11 @@ export async function migratePlaintextMeta(client: MatrixClient): Promise<void> 
   } catch { /* Tried again on the next start. */ }
 }
 
-/** Whether the sender was allowed to change this when they did, even if they no longer are. */
+/** Whether the sender's role at that time allows this change, so a later promotion or demotion does not matter. */
 function mayHave(event: MatrixEvent, room: Room, stateType: string): boolean {
-  if (room.currentState.maySendStateEvent(stateType, event.getSender() ?? "")) return true;
+  if (!event.sender) return room.currentState.maySendStateEvent(stateType, event.getSender() ?? "");
   const levels = room.currentState.getStateEvents("m.room.power_levels", "")?.getContent<{ events?: Record<string, number>; state_default?: number }>();
-  return (event.sender?.powerLevel ?? 0) >= (levels?.events?.[stateType] ?? levels?.state_default ?? 50);
+  return event.sender.powerLevel >= (levels?.events?.[stateType] ?? levels?.state_default ?? 50);
 }
 
 /** What a room_meta message changed, for a line in the chat. Only from people allowed to change it. */
