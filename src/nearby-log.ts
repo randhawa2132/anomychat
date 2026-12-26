@@ -3,7 +3,7 @@ import type { EmergencyMessage } from "./emergency.ts";
 import { storageKey } from "./events.ts";
 
 /** Without `text` only the id is remembered, so a repeat is not shown again. `packet` is kept for this account's own messages, to offer them to phones met later. `ttl` is how long the message may stay, and `txn` the try that got no answer. */
-export type NearbyItem = { id: string; roomId: string; sender: string; at: number; text?: string; packet?: string; ttl?: number; txn?: string };
+export type NearbyItem = { id: string; roomId: string; sender: string; at: number; text?: string; packet?: string; ttl?: number; retry?: boolean; txn?: string };
 const maxItems = 500;
 // Packets are refused after a day, so their ids can be forgotten a little later.
 const forgetAfterMs = 25 * 60 * 60_000;
@@ -62,7 +62,7 @@ export function sweepNearby(now = Date.now()): boolean {
 export const isTwin = (nearbyAt: number, ts: number): boolean => nearbyAt >= ts - 5000 && nearbyAt - ts < 2 * 60_000;
 /** The same message can also reach the chat by itself, when only the server's answer was lost. */
 export function nearbyTwin(roomId: string, sender: string, text: unknown, ts: number): string | undefined {
-  return items.find((item) => item.roomId === roomId && item.sender === sender && item.text === text && isTwin(item.at, ts))?.id;
+  return items.find((item) => item.retry && item.roomId === roomId && item.sender === sender && item.text === text && isTwin(item.at, ts))?.id;
 }
 
 /** This account's own messages that the chat does not have yet. */

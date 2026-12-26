@@ -105,7 +105,9 @@ test("a nearby message disappears on time, and is not sent later", () => {
 test("the same message arriving by itself replaces the nearby copy", () => {
   log.loadNearbyLog("@twin:example.com");
   const at = Date.now();
-  log.addNearby({ id: "34".repeat(16), roomId, sender: ann, at, text: "hi" });
+  log.addNearby({ id: "34".repeat(16), roomId, sender: ann, at, text: "hi", retry: true });
+  log.addNearby({ id: "56".repeat(16), roomId, sender: ann, at, text: "OK" });
+  assert.equal(log.nearbyTwin(roomId, ann, "OK", at), undefined, "written twice on purpose");
   assert.equal(log.nearbyTwin(roomId, ann, "hi", at - 20_000), "34".repeat(16));
   assert.equal(log.nearbyTwin(roomId, ann, "hi", at - 10 * 60_000), undefined);
   assert.equal(log.nearbyTwin(roomId, bob, "hi", at), undefined);
