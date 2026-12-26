@@ -29,7 +29,7 @@ import { openSavedFile, saveFile, savesWithApp } from "./files";
 import { addMessageGestures, openMessageMenu, type MenuItem, onMessageReleased, touchingMessage } from "./message-menu";
 import { askLater, checkForUpdate, installUpdate, shouldAsk, updatesAvailable } from "./updates";
 import { addCall, callConnected, callsChanged, callTime, canTakeAnotherCall, holdForCall, maxOpenCalls, onCallsChanged, openCalls, otherCall, phoneCallChanged, removeCall, setHold, swapCalls, type LiveCall } from "./calls";
-import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallPeople, groupCallState, groupCallStartedBy, GroupCallEvent, inGroupCall, joinGroupCall, leaveGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
+import { allowCallsInRoom, callEventLevels, callLevelsOutdated, groupCallPeople, groupCallState, groupCallStartedBy, GroupCallEvent, inGroupCall, joiningGroupCall, joinGroupCall, leaveGroupCall, maxGroupCallSize, roomAllowsCalls } from "./group-call";
 import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events";
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { captureKind, captureText, isCaptureShortcut, type CaptureKind } from "./capture";
@@ -1554,9 +1554,10 @@ async function reloadLostChats(target: MatrixClient, store: ReturnType<typeof sa
   const lost = () => [...joined].filter((roomId) => target.getRoom(roomId)?.getMyMembership() !== "join");
   if (reloadedChats || !lost().length) return;
   // A chat joined a moment ago may still be on its way.
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  do await new Promise((resolve) => setTimeout(resolve, 2000));
+  while (client === target && (openCalls().length || ringingCall || groupRing || joiningGroupCall() || inGroupCall()));
   const session = currentSession;
-  if (client !== target || !session || !lost().length || openCalls().length || ringingCall || inGroupCall()) return;
+  if (reloadedChats || client !== target || !session || !lost().length) return;
   reloadedChats = true;
   target.stopClient();
   store.wantsSave = () => false;
