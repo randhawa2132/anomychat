@@ -35,6 +35,10 @@ export function inGroupCall(): boolean {
   return current !== null;
 }
 
+export function joiningGroupCall(): boolean {
+  return joining;
+}
+
 /** Who is in this room's call now. */
 export function groupCallPeople(client: MatrixClient, roomId: string): string[] {
   return [...client.getGroupCallForRoom(roomId)?.participants.keys() ?? []].map((member) => member.userId);
